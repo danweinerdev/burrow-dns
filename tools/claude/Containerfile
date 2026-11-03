@@ -1,0 +1,192 @@
+# Containerfile — Fedora-based Rust dev container with Claude Code.
+#
+# Two-stage build:
+#   builder - compiles everything that needs a compiler: the cargo tools, the
+#             code-graph MCP server and the aid CLI (both cloned from their
+#             public GitHub repos, pinned to a commit). Build artifacts stay in
+#             this throwaway stage.
+#   final   - the dev image; it COPYs only the resulting binaries and plugins
+#             out of the builder.
+#
+# Toolchain layout (final image):
+#   /opt/rust/rustup  - RUSTUP_HOME (toolchains), owned by the dev user so a
+#                       project rust-toolchain.toml can pull another channel
+#   /opt/rust/cargo   - rustup proxies (cargo/rustc/rustup) + baked cargo tools
+#   /opt/mcp/bin      - the code-graph MCP server
+#   /cache/cargo      - CARGO_HOME at runtime (registry, git, installed bins)  <- volume
+#   /cache/target     - CARGO_TARGET_DIR at runtime (build outputs)             <- volume
+
+# ---------------------------------------------------------------------------
+# Stage 1: builder
+# ---------------------------------------------------------------------------
+FROM docker.io/library/fedora:44 AS builder
+
+RUN dnf install -y --setopt=install_weak_deps=False \
+        ca-certificates curl git \
+        gcc gcc-c++ make cmake pkgconf-pkg-config \
+        openssl-devel zlib-devel \
+        rustup golang \
+    && dnf clean all
+
+ENV RUSTUP_HOME=/opt/rust/rustup \
+    CARGO_HOME=/opt/rust/cargo \
+    PATH=/opt/rust/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+RUN set -eux; \
+    mkdir -p /opt/rust/rustup /opt/rust/cargo; \
+    rustup-init -y --no-modify-path \
+        --default-toolchain stable --profile minimal \
+        --component rustfmt --component clippy
+
+# Everyday cargo tooling: nextest (test runner), audit (RUSTSEC advisories),
+# deny (license/advisory/source policy), edit (`cargo upgrade` and
+# `cargo set-version`; add/rm are built into cargo itself).
+RUN cargo install --locked --root /opt/build \
+        cargo-nextest cargo-audit cargo-deny cargo-edit
+
+# aid — the ai-development plugin (skills, agents, hooks) and its CLI, from one
+# pinned ai-devtools checkout so binary and plugin are version-locked. Override
+# with --build-arg AID_REF=<sha>.
+ARG AID_REF=979e778a7f4b0d456ac1104e711c0f24eef84339
+RUN set -eux; \
+    git clone --filter=blob:none --no-tags \
+        https://github.com/danweinerdev/ai-devtools.git /tmp/ai-devtools; \
+    cd /tmp/ai-devtools; \
+    git fetch --depth 1 origin "${AID_REF}"; \
+    git checkout FETCH_HEAD; \
+    GOPATH=/tmp/gopath GOCACHE=/tmp/gocache GOTOOLCHAIN=local CGO_ENABLED=0 \
+        go build -trimpath -ldflags='-s -w' -o /opt/build/bin/aid ./cmd/aid; \
+    /opt/build/bin/aid --help >/dev/null; \
+    mkdir -p /opt/build/aid-plugin/harness; \
+    cp -a .claude-plugin agents skills /opt/build/aid-plugin/; \
+    cp -a harness/claude /opt/build/aid-plugin/harness/; \
+    rm -rf /tmp/gopath /tmp/gocache /tmp/ai-devtools
+
+# code-graph MCP server + its Claude Code plugin, pinned by commit. Override
+# with --build-arg CODE_GRAPH_MCP_REF=<sha>.
+ARG CODE_GRAPH_MCP_REF=1db21d6a2e676ddec7f74b265179f5fb95eb25db
+RUN set -eux; \
+    git clone --filter=blob:none --no-tags \
+        https://github.com/danweinerdev/code-graph-mcp.git /tmp/code-graph-mcp; \
+    cd /tmp/code-graph-mcp; \
+    git fetch --depth 1 origin "${CODE_GRAPH_MCP_REF}"; \
+    git checkout FETCH_HEAD; \
+    cargo build --release -p code-graph-mcp; \
+    install -Dm755 target/release/code-graph-mcp /opt/build/bin/code-graph-mcp; \
+    mkdir -p /opt/build/code-graph-plugin; \
+    cp -a .claude-plugin plugin /opt/build/code-graph-plugin/
+
+# ---------------------------------------------------------------------------
+# Stage 2: final — the dev image.
+# ---------------------------------------------------------------------------
+FROM docker.io/library/fedora:44
+
+ARG USER_UID=1000
+ARG USER_GID=1000
+ARG USERNAME=dev
+
+# Build deps for typical crates (cc, openssl-sys, bindgen via clang), fast
+# linkers (mold/lld), gdb for debugging, and common CLI utilities.
+RUN dnf install -y --setopt=install_weak_deps=False \
+        ca-certificates curl wget git gnupg2 \
+        gcc gcc-c++ make cmake ninja-build pkgconf-pkg-config \
+        clang clang-devel lld mold llvm \
+        gdb strace \
+        openssl-devel zlib-devel sqlite-devel protobuf-compiler \
+        python3 \
+        less vim nano ripgrep fd-find jq tree \
+        procps-ng file unzip xz tar diffutils which \
+        shadow-utils \
+        rustup \
+    && dnf clean all
+
+# Dev user whose UID/GID match the host caller so bind-mounted files keep
+# correct ownership under --userns=keep-id. No sudo.
+RUN set -eux; \
+    if ! getent group "${USER_GID}" >/dev/null; then \
+        groupadd --gid "${USER_GID}" "${USERNAME}"; \
+    fi; \
+    useradd --uid "${USER_UID}" --gid "${USER_GID}" \
+        --create-home --shell /bin/bash "${USERNAME}"
+
+# Stable Rust with the components day-to-day development uses. The `minimal`
+# profile plus explicit components skips the ~700MB rust-docs bundle.
+# rust-analyzer is included for LSP-driven tooling. /opt/rust is handed to the
+# dev user so rustup can install an extra channel on demand when a project
+# carries a rust-toolchain.toml.
+ENV RUSTUP_HOME=/opt/rust/rustup
+RUN set -eux; \
+    mkdir -p /opt/rust/rustup /opt/rust/cargo; \
+    CARGO_HOME=/opt/rust/cargo rustup-init -y --no-modify-path \
+        --default-toolchain stable --profile minimal \
+        --component rustfmt --component clippy --component rust-src \
+        --component rust-analyzer --component llvm-tools-preview
+
+COPY --from=builder /opt/build/bin/cargo-nextest  /opt/rust/cargo/bin/
+COPY --from=builder /opt/build/bin/cargo-audit    /opt/rust/cargo/bin/
+COPY --from=builder /opt/build/bin/cargo-deny     /opt/rust/cargo/bin/
+COPY --from=builder /opt/build/bin/cargo-upgrade /opt/build/bin/cargo-set-version \
+                    /opt/rust/cargo/bin/
+# aid CLI: the aid plugin's hooks run `aid` from PATH.
+COPY --from=builder /opt/build/bin/aid /usr/local/bin/aid
+# code-graph MCP server, wired via /etc/claude-code/managed-mcp.json.
+COPY --from=builder /opt/build/bin/code-graph-mcp /opt/mcp/bin/code-graph-mcp
+# Plugins, loaded per-session with --plugin-dir (no install step, no writes
+# under the bind-mounted host ~/.claude).
+COPY --from=builder /opt/build/code-graph-plugin /opt/code-graph-plugin
+COPY --from=builder /opt/build/aid-plugin /opt/aid-plugin
+
+RUN set -eux; \
+    chown -R "${USER_UID}:${USER_GID}" /opt/rust; \
+    chmod -R a+rX /opt/rust /opt/mcp /opt/code-graph-plugin /opt/aid-plugin /usr/local/bin/aid; \
+    find /opt/code-graph-plugin/plugin/scripts -type f -name '*.sh' -exec chmod 0755 {} +
+
+ENV CARGO_HOME=/cache/cargo \
+    CARGO_TARGET_DIR=/cache/target \
+    PATH=/cache/cargo/bin:/opt/rust/cargo/bin:/opt/mcp/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+# Claude Code — native standalone binary, verified against the release
+# manifest's SHA256. Override with --build-arg CLAUDE_CODE_VERSION=<x.y.z>|stable.
+# ~/.ssh is pre-created 0700 so runtime bind mounts of ssh config files don't
+# make podman create it root-owned.
+USER ${USERNAME}
+WORKDIR /home/${USERNAME}
+ARG CLAUDE_CODE_VERSION=latest
+RUN set -eux; \
+    base_url="https://downloads.claude.ai/claude-code-releases"; \
+    case "$(uname -m)" in \
+        x86_64|amd64) arch="x64" ;; \
+        aarch64|arm64) arch="arm64" ;; \
+        *) echo "Unsupported architecture: $(uname -m)" >&2; exit 1 ;; \
+    esac; \
+    platform="linux-${arch}"; \
+    case "${CLAUDE_CODE_VERSION}" in \
+        latest|stable) version="$(curl -fsSL "${base_url}/${CLAUDE_CODE_VERSION}")" ;; \
+        *)             version="${CLAUDE_CODE_VERSION}" ;; \
+    esac; \
+    case "${version}" in \
+        [0-9]*.[0-9]*.[0-9]*) ;; \
+        *) echo "Resolved an invalid Claude Code version: '${version}'" >&2; exit 1 ;; \
+    esac; \
+    checksum="$(curl -fsSL "${base_url}/${version}/manifest.json" \
+        | jq -r ".platforms[\"${platform}\"].checksum // empty")"; \
+    [ "${#checksum}" -eq 64 ] \
+        || { echo "No SHA256 for ${platform} in the ${version} manifest" >&2; exit 1; }; \
+    mkdir -p /home/${USERNAME}/.local/bin; \
+    curl -fsSL -o /home/${USERNAME}/.local/bin/claude \
+        "${base_url}/${version}/${platform}/claude"; \
+    echo "${checksum}  /home/${USERNAME}/.local/bin/claude" | sha256sum -c -; \
+    chmod 0755 /home/${USERNAME}/.local/bin/claude; \
+    /home/${USERNAME}/.local/bin/claude --version; \
+    mkdir -m 700 -p /home/${USERNAME}/.ssh
+ENV PATH=/home/${USERNAME}/.local/bin:/cache/cargo/bin:/opt/rust/cargo/bin:/opt/mcp/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+# System-level Claude Code policy (read-only Bash allowlist) and MCP registry.
+# managed-mcp.json is exclusive: in-container Claude loads only code-graph.
+USER root
+COPY managed-settings.json /etc/claude-code/managed-settings.json
+COPY managed-mcp.json /etc/claude-code/managed-mcp.json
+RUN chmod 0644 /etc/claude-code/managed-settings.json /etc/claude-code/managed-mcp.json
+USER ${USERNAME}
+
+WORKDIR /home/${USERNAME}
+CMD ["claude", "--plugin-dir", "/opt/code-graph-plugin/plugin", "--plugin-dir", "/opt/aid-plugin"]
