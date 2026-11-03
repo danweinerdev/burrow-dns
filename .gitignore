@@ -1,0 +1,4 @@
+.code-graph/
+.code-grapgh.db
+target/
+.venv/
