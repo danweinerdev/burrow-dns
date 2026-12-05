@@ -6,6 +6,7 @@ tags: [dns, doh, dot, rust, tokio, blocklist, metrics, elasticsearch, influxdb]
 code:
   - Cargo.toml
   - crates
+  - apps/burrowdns
 parent: null
 children: []
 related: []
@@ -80,6 +81,7 @@ A Cargo workspace. Each crate is testable on its own; only `apps/burrowdns` wire
 | Upstreams | `crates/burrow-upstream` | UDP (+TCP fallback), DoT and DoH clients, bootstrap IPs, health tracking, fastest-healthy selection |
 | Server | `crates/burrow-server` | Listeners (UDP, TCP, DoT, DoH), query pipeline, TLS cert loading and reload, blocklist fetching and refresh (feeding `burrow-rules`) |
 | Telemetry | `crates/burrow-telemetry` | Query events, counters, the process-wide panic hook, Elasticsearch and InfluxDB exporters, stats endpoint |
+| Binary | `apps/burrowdns` | CLI, runtime setup (data-plane and control-plane runtimes, thread budget), signal handling, sd_notify, config reload orchestration |
 | Build profiles | `Cargo.toml` | Three profiles. `dev` (also used by tests) carries basic debug info: line tables only for workspace crates and none for dependencies. `release` is Cargo's optimised build with line tables, for local testing and profiling; it is not what ships. `shipping` is the deployed binary: it inherits `release`, adds fat LTO and `codegen-units = 1`, sets `debug = false` and `strip = "debuginfo"` (no DWARF; the symbol table stays so panic backtraces keep function names), and panics unwind. The README's build and install steps and the § Performance targets use `shipping`. |
 
 The seam between `burrow-rules`/`burrow-cache` (pure, synchronous data structures) and `burrow-server`/`burrow-upstream` (async I/O) is deliberate: matching, blocking and caching are unit-tested without sockets.
@@ -184,7 +186,11 @@ DNS wire format (parsing, serialisation, record types, EDNS) comes from `hickory
   - **Merging:** tables merge across files. `[[local.records]]`, `[[forward]]`, `blocking.lists`, `blocking.deny` and `blocking.allow` append. Any other value set in two files is an error naming both files and lines, and so is a `[local.hosts]` name or a `[local.zone]` name defined in two files. Names are compared case-insensitively, with any trailing dot ignored; `[clients.names]` keys are compared as parsed IP addresses.
   - **Relative paths:** every relative file path in any file (blocklist files, TLS cert and key, `ca`, `*_file` secrets) resolves against the main file's directory, the same base as `include`.
   - SIGHUP re-expands the globs and re-reads every file; any invalid file keeps the running config. `check` validates them all, names the file and line in each diagnostic, and lists the files it loaded, even when it fails. A required key missing from every file is reported against the main file, with no line. Errors are reported in phases: problems loading or merging files hide later validation errors until they are fixed.
+- **Reload:** SIGHUP (`systemctl reload`) re-parses the file. If valid, local records, rules, allowlist, blocklist sources, upstreams, `[clients.names]`, exporter settings and cache settings apply atomically; if invalid, the running config stays and the error is logged. Listener addresses, `server.doh_path` and TLS file *paths* need a restart. `[stats]` and `server.instance` also need a restart; a changed value is logged as ignored at each reload. Certificate and key contents are re-read on SIGHUP and polled every 30 s. Exporter secrets are applied in place. Any other exporter change (URL, org/bucket or data stream, queue or batch settings, CA) replaces the exporter. The replaced one keeps sending its queued data to its old destination for up to 10 s, then drops the rest.
 - **Check:** `burrowdns check --config <file>` validates without starting and exits non-zero with diagnostics on error. Besides structure and meaning, it verifies that every referenced file exists and is readable by the running user: the TLS cert and key (which must also parse as a matching pair), `*_file` secrets, `ca` bundles and local blocklist files. `--no-files` skips the file checks, for validating a config away from its host. It also rejects a listen address that appears twice, or that overlaps another listener of the same protocol: UDP is one protocol, while `listen_tcp`, `listen_dot` and `listen_doh` all bind TCP and count as one protocol (e.g. `0.0.0.0:53` and `192.168.1.2:53` on UDP, or the same address on `listen_tcp` and `listen_dot`).
+- **systemd:** runs as an unprivileged user with `CAP_NET_BIND_SERVICE`, signals readiness with sd_notify, logs structured lines to stdout/journald. An example unit ships in `deploy/`.
+- **Shutdown:** on SIGTERM or SIGINT the server sends `STOPPING=1` via sd_notify and stops accepting new queries and connections. It drains in-flight work for up to 3 seconds, gives the exporters up to 2 seconds to flush, and shuts the data plane down within 1 second. Exporter data still unsent at its deadline is dropped, and the number of dropped events is logged.
+- **Panics:** a malformed request or a failed network read or write is handled as an error, never by a panic, and never takes the process down. If a panic happens anyway inside a spawned task, it ends only that task (one connection or one query), and the server keeps serving. A process-wide panic hook logs every panic at error level with its message, `file:line`, thread name and a backtrace, and increments `panics`. The backtrace is always captured, whatever `RUST_BACKTRACE` says; the cost is paid only when a panic happens. If the log filter would drop the event (for example a `RUST_LOG` that names other targets), the hook writes the same line to stderr instead, so a panic is never silent. A panic outside a spawned task (startup, or the control plane's main loop) still ends the process, and systemd restarts it.
 
 ### Performance
 
@@ -196,9 +202,26 @@ Targets per instance on 2 vCPU / 2 GB, measured on the `shipping` build:
 - **No stalls:** blocklist refresh, config reload and exporter outages never pause query handling.
 - **Upstream outages never stall local answers:** forwarding has its own budget: 512 queries at once, plus up to 512 more queued for at most 250 ms. A query that finds the budget exhausted is answered as if every upstream had failed: serve-stale, else SERVFAIL. Local, blocked and cached answers never wait behind upstreams, and the listeners keep reading during an outage.
 - **Fixed limits:** not configurable. 2048 queries in flight per server; 256 connections per TCP, DoT or DoH listener, at most 32 of them from one client address (IPv4 or IPv6), exempting the local host's own loopback addresses (`127.0.0.1` and `::1`) (a further connection is closed at accept, counted in `conn_limited`, and logged at warn at most once per address per minute; connections beyond 256 wait in the accept backlog, one of them possibly already accepted); 32 queries in flight per connection; a connection idle for 10 s is closed; a frame must arrive within 5 s of its first byte; a response write that takes over 10 s closes the connection. TLS handshakes (DoT, DoH) must finish within 5 s. DoH: 30 s idle, request headers within 10 s on HTTP/1.1 only, request body within 10 s (both versions), 32 streams per HTTP/2 connection. Blocklist downloads: 4 at once, 120 s each, 64 MiB decompressed at most. A query event keeps at most 16 answers.
+- **Thread budget:** at most 5 threads in total.
+  - **Data plane:** a tokio multi-threaded runtime with exactly 2 worker threads runs the listeners and the query pipeline, including upstream I/O and cache. Its blocking pool is capped at 2 threads.
+  - **Control plane:** the main thread runs a single-threaded tokio runtime. It handles signals (SIGHUP, SIGTERM), config and TLS reload orchestration, sd_notify, blocklist download timers, both exporters, and the stats endpoint.
+  - **Async first; the blocking pool is for bulk CPU work only.**
+    - Nothing calls the system resolver (getaddrinfo). The server's own host-name lookups, for exporter and blocklist URLs, go through its own async DNS pipeline.
+    - Small local files (config, certs, secrets, CA bundles) are read inline on the control plane, which never serves queries.
+    - Bulk blocklist work runs on the data plane's blocking pool (capped at 2), off both planes' async threads: parsing downloaded or local list text and building the `BlockSet`. This includes reading local blocklist files.
+    - The data plane itself does only async I/O.
+    - No other runtimes or thread pools exist.
+  - **Crossing planes:** the planes exchange only bounded channels and atomically swapped snapshots (rules, records, upstreams, certs). The data plane never waits on the control plane.
 - **Async:** the query path does no blocking I/O and no unbounded per-query allocation.
 
 ## Interfaces
+
+### CLI
+
+```
+burrowdns run   --config /etc/burrowdns/config.toml
+burrowdns check --config /etc/burrowdns/config.toml [--no-files]
+```
 
 ### Configuration (illustrative)
 
@@ -350,4 +373,7 @@ Tags are limited to low-cardinality values (instance, transport, rcode, action, 
 
 ## Open Questions
 
+- **Long-lived tasks that panic:** if a listener, exporter or blocklist timer task panics, it is logged and counted, but it is not restarted, so that transport or exporter stays down until a restart. Should those tasks be supervised and restarted?
+- **Reload status:** the server already sends `RELOADING=1` when a reload starts and `READY=1` when it finishes, even when the new config is rejected. `systemctl reload` still returns before the reload is applied and reports success even when the new config is rejected; should the unit use `Type=notify-reload` so the command waits for the outcome?
 - **List hosts blocked by lists:** a list that blocks another list's host makes that list's refresh fail on every later refresh, keeping its previous contents; should list hosts be exempt from blocking?
+- **Panic lints (follow-up):** turn on `clippy::unwrap_used`, `expect_used`, `indexing_slicing` and `panic` for non-test code, and replace the panics they flag with error handling.

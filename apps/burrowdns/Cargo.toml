@@ -1,0 +1,24 @@
+[package]
+name = "burrowdns"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Privacy-first forwarding, caching DNS server for a home LAN: plain DNS, DoT and DoH, local records, blocklists, and stats to Elasticsearch and InfluxDB"
+
+[dependencies]
+clap.workspace = true
+burrow-config.workspace = true
+burrow-server.workspace = true
+burrow-upstream.workspace = true
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "signal", "sync", "time", "macros", "net"] }
+tracing.workspace = true
+tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt"] }
+
+[dev-dependencies]
+hickory-proto.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["io-util"] }
+
+[lints]
+workspace = true
