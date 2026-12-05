@@ -1,0 +1,17 @@
+# Example drop-in: local names.
+# Copy to conf.d/20-hosts.toml. [[local.records]] entries append. Every local
+# name lives in one form (record, [local.hosts] or [local.zone]) in one file,
+# so use names the main file does not define.
+
+[local.hosts]
+"pi.lan" = "192.168.1.60"
+"pi6.lan" = "fd00::60"
+
+[local.zone."apps.lan"]
+web = { A = "192.168.1.61", TXT = "v=1" }
+wiki = { CNAME = "web.apps.lan" }   # targets are absolute names
+
+[[local.records]]
+name = "share.lan"
+type = "CNAME"
+value = "pi.lan"

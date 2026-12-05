@@ -1,0 +1,40 @@
+# Burrow minimal configuration: plain DNS on the LAN, encrypted upstreams,
+# one blocklist. No certificates, secrets or local files, so it passes
+#   burrowdns check --config deploy/config.minimal.toml
+# on any machine. See deploy/config.example.toml for every option.
+# Replace the placeholder addresses (192.168.1.x) with your own.
+
+[server]
+# Name on logs and exported stats. Make it unique per VM (dns-a, dns-b).
+instance = "dns-a"
+listen_udp = ["0.0.0.0:53", "[::]:53"]
+listen_tcp = ["0.0.0.0:53", "[::]:53"]
+# Clients outside loopback, RFC 1918, ULA and link-local (fe80::/10) ranges
+# are refused by default. IPv6 clients with global addresses need your LAN
+# prefix added to allow_clients; no global prefix is allowed by default.
+
+# The "default" group is required. Everything that leaves the LAN goes here,
+# over DoH or DoT. Bootstrap ips are mandatory: upstream host names are never
+# resolved through DNS.
+[upstreams.default]
+servers = [
+  { url = "https://cloudflare-dns.com/dns-query", ips = ["1.1.1.1", "1.0.0.1"] },
+  { url = "tls://dns.quad9.net", ips = ["9.9.9.9", "149.112.112.112"] },
+]
+
+# Your router or other LAN resolver. Plaintext is allowed only to private addresses.
+[upstreams.router]
+servers = [{ url = "udp://192.168.1.1" }]
+
+# Names under these zones are answered NXDOMAIN and never sent to the internet
+# unless a [[forward]] rule or local record matches.
+[local]
+private_zones = ["lan"]
+
+# Send *.lan to the router so it can answer for DHCP clients.
+[[forward]]
+name = "*.lan"
+group = "router"
+
+[blocking]
+lists = ["https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts"]

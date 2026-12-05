@@ -1,0 +1,93 @@
+# Burrow: forwarding, caching DNS server for a home LAN.
+#
+# Install:
+#   install -m 0755 burrowdns /usr/local/bin/burrowdns
+#   install -m 0644 deploy/sysusers.d/burrowdns.conf /etc/sysusers.d/ && systemd-sysusers
+#   install -d -m 0750 -g burrowdns /etc/burrowdns   (config, tls/, secrets/, lists/;
+#     files root:burrowdns 0640, see deploy/config.example.toml)
+#   install -m 0644 deploy/sysctl.d/90-burrowdns.conf /etc/sysctl.d/ && sysctl --system
+#     (raises net.core.rmem_max so the 4 MiB UDP receive buffer is not clamped)
+#   burrowdns check --config /etc/burrowdns/config.toml
+#   # if systemd-resolved's stub owns port 53, disable it first (see README)
+#   install -m 0644 deploy/burrowdns.service /etc/systemd/system/ && systemctl enable --now burrowdns
+#
+# Reload (records, rules, lists, upstreams, exporters, secrets, cache):
+#   systemctl reload burrowdns
+# Listener addresses, TLS paths, [stats] and server.instance need a restart.
+
+[Unit]
+Description=Burrow DNS server (UDP/TCP, DoT, DoH)
+# Listeners may be bound to specific LAN addresses, which must exist first.
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+# READY=1 once every listener is bound; RELOADING=1/READY=1 around a reload;
+# STOPPING=1 on shutdown.
+Type=notify
+NotifyAccess=main
+ExecStart=/usr/local/bin/burrowdns run --config /etc/burrowdns/config.toml
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=2s
+# Shutdown drains in-flight queries (3 s), flushes the exporters (2 s) and
+# stops the data plane (1 s).
+TimeoutStopSec=15s
+Environment=RUST_LOG=info
+
+# A static system user (deploy/sysusers.d), not DynamicUser=: the config,
+# certificate key and exporter secrets in /etc/burrowdns are provisioned
+# ahead of time and must be readable through a stable group
+# (root:burrowdns 0640). A dynamic UID cannot be granted that without
+# moving every secret to LoadCredential=, which would change the paths the
+# config names.
+User=burrowdns
+Group=burrowdns
+
+# Port 53/853/443 without root; nothing else.
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+
+# In-flight upstream queries hold one socket each, plus TCP/DoT/DoH clients.
+LimitNOFILE=65536
+
+# Filesystem: everything read-only; the server writes nothing to disk.
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadOnlyPaths=/etc/burrowdns
+UMask=0077
+
+# Kernel and process isolation.
+PrivateDevices=yes
+DevicePolicy=closed
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+KeyringMode=private
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+# PrivateUsers= is deliberately not set: in a private user namespace
+# CAP_NET_BIND_SERVICE would not apply to the host network namespace.
+
+# Network: IPv4/IPv6 for DNS and exporters, AF_UNIX for sd_notify.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+# System calls.
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

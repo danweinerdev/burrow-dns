@@ -1,0 +1,16 @@
+# Example drop-in: an extra upstream group and forwarding rules.
+# Copy to conf.d/10-upstreams.toml. Group names and [[forward]] names must be
+# unique across all files, so use names the main file does not define. The
+# required [upstreams.default] may live in the main file or in a drop-in.
+# [[forward]] entries append to the main file's.
+
+[upstreams.branch]
+servers = [{ url = "udp://192.168.1.2" }]
+
+[[forward]]
+name = "*.branch.lan"
+group = "branch"
+
+[[forward]]
+name = "*.2.168.192.in-addr.arpa"
+group = "branch"

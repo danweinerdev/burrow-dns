@@ -1,0 +1,9 @@
+# Example drop-in: blocklists and rules.
+# Copy to conf.d/30-blocking.toml. blocking.lists, blocking.deny and
+# blocking.allow append to the main file's; scalar settings such as
+# blocking.refresh may be set in one file only.
+
+[blocking]
+lists = ["https://example.org/hosts.txt"]
+deny = ["*.ads.example.com"]
+allow = ["s.example.com"]

@@ -7,7 +7,9 @@ code:
   - Cargo.toml
   - crates
   - apps/burrowdns
+  - deploy
   - apps/burrow-bench
+  - README.md
 parent: null
 children: []
 related: []
@@ -83,8 +85,11 @@ A Cargo workspace. Each crate is testable on its own; only `apps/burrowdns` wire
 | Server | `crates/burrow-server` | Listeners (UDP, TCP, DoT, DoH), query pipeline, TLS cert loading and reload, blocklist fetching and refresh (feeding `burrow-rules`) |
 | Telemetry | `crates/burrow-telemetry` | Query events, counters, the process-wide panic hook, Elasticsearch and InfluxDB exporters, stats endpoint |
 | Binary | `apps/burrowdns` | CLI, runtime setup (data-plane and control-plane runtimes, thread budget), signal handling, sd_notify, config reload orchestration |
+| Deployment | `deploy/` | systemd unit, sysusers and sysctl drop-ins; `config.example.toml` (every option) and `config.minimal.toml` (passes `check` with no certs or secrets); `conf.d/` example drop-ins; `grafana/` dashboard for the InfluxDB measurements; `elasticsearch/` operator-applied index template and ILM policy (delete after 30 days) for the query data stream |
 | Bench | `apps/burrow-bench` | Load generator that runs the server against fake upstreams with a 1M-entry blocklist and asserts the § Performance targets. It is a development tool and is not deployed. |
 | Build profiles | `Cargo.toml` | Three profiles. `dev` (also used by tests) carries basic debug info: line tables only for workspace crates and none for dependencies. `release` is Cargo's optimised build with line tables, for local testing and profiling; it is not what ships. `shipping` is the deployed binary: it inherits `release`, adds fat LTO and `codegen-units = 1`, sets `debug = false` and `strip = "debuginfo"` (no DWARF; the symbol table stays so panic backtraces keep function names), and panics unwind. The README's build and install steps and the § Performance targets use `shipping`. |
+
+`README.md` is the operator guide: install, client setup, certificates, reload, exporters and the privacy model.
 
 The seam between `burrow-rules`/`burrow-cache` (pure, synchronous data structures) and `burrow-server`/`burrow-upstream` (async I/O) is deliberate: matching, blocking and caching are unit-tested without sockets.
 

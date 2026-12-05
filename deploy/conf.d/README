@@ -1,0 +1,27 @@
+Example drop-ins for Burrow. Copy the ones you want next to the main
+config and drop the `.example` suffix:
+
+    /etc/burrowdns/config.toml
+    /etc/burrowdns/conf.d/10-upstreams.toml
+    /etc/burrowdns/conf.d/20-hosts.toml
+
+and enable them from the main file with
+
+    include = ["conf.d/*.toml"]
+
+The `.example` suffix keeps these files out of that glob. Rules:
+
+  - Files load after the main file, in sorted order, so number the names.
+  - Only the main file may `include`.
+  - Tables merge across files. [[local.records]], [[forward]], blocking.lists,
+    blocking.deny and blocking.allow append. Any other value set in two files
+    (including a [local.hosts] or [local.zone] name) is an error naming both.
+  - Each name lives in one place: one form (record, [local.hosts] or
+    [local.zone]) in one file. Forward names are unique across all files.
+  - Write drop-ins atomically: write to a dot-file such as
+    conf.d/.20-hosts.toml.tmp (globs skip dot-files), then `mv` it into
+    place before `systemctl reload`.
+  - `systemctl reload burrowdns` re-expands the glob and re-reads every
+    file; if any file is invalid the running config stays.
+  - `burrowdns check --config /etc/burrowdns/config.toml` lists the loaded
+    files and gives file:line for each error.

@@ -1,0 +1,41 @@
+{
+  "index_patterns": ["logs-burrowdns-*"],
+  "data_stream": {},
+  "priority": 200,
+  "_meta": {
+    "description": "Burrow query events. Priority 200 beats the built-in logs-*-* template (priority 100)."
+  },
+  "template": {
+    "settings": {
+      "index.lifecycle.name": "burrowdns-30d",
+      "index.number_of_shards": 1,
+      "index.number_of_replicas": 1
+    },
+    "mappings": {
+      "dynamic": "strict",
+      "properties": {
+        "@timestamp": { "type": "date" },
+        "instance": { "type": "keyword" },
+        "client": {
+          "properties": {
+            "ip": { "type": "ip" },
+            "name": { "type": "keyword" }
+          }
+        },
+        "transport": { "type": "keyword" },
+        "query": {
+          "properties": {
+            "name": { "type": "keyword" },
+            "type": { "type": "keyword" }
+          }
+        },
+        "rcode": { "type": "keyword" },
+        "action": { "type": "keyword" },
+        "upstream": { "type": "keyword" },
+        "latency_ms": { "type": "float" },
+        "block_source": { "type": "keyword" },
+        "answers": { "type": "keyword", "ignore_above": 1024 }
+      }
+    }
+  }
+}
