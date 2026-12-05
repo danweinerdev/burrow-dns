@@ -1,0 +1,7 @@
+# Keep the build context to what the OpenCode sandbox Containerfile reads
+# (the cargo caches under .cache are tens of GB). The build context is the
+# repository root, so the Containerfile lives at tools/opencode/Containerfile
+# and this file stays here for podman to read.
+*
+!tools/opencode/Containerfile
+!rust-toolchain.toml

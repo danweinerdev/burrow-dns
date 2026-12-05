@@ -1,0 +1,39 @@
+# cargo-deny policy (PRD: Layout > CI). Run: cargo deny check
+
+[graph]
+# CI is Linux only, but the lockfile is checked for every target so a
+# Windows-only dependency cannot slip in a license or advisory unseen.
+all-features = true
+
+[advisories]
+# Default RustSec advisory database. Vulnerabilities and unmaintained /
+# unsound crates fail the check; no ignores.
+version = 2
+
+[licenses]
+version = 2
+# Permissive licenses the current dependency tree needs. Crates offering
+# "A OR B" are satisfied by any one allowed alternative (e.g. r-efi's
+# LGPL option is not needed because it is also MIT / Apache-2.0).
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "ISC",
+    "BSD-3-Clause",
+    "Unicode-3.0",
+    "Zlib",
+    # webpki-roots (Mozilla CA bundle data). Permissive, but not OSI approved.
+    "CDLA-Permissive-2.0",
+]
+confidence-threshold = 0.9
+
+[bans]
+# Duplicate versions are common with transitive dependencies: warn only.
+multiple-versions = "warn"
+wildcards = "allow"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

@@ -1,0 +1,120 @@
+# CI (PRD: Layout > CI). Linux only, on the newest GitHub Linux runner
+# (ubuntu-26.04) named explicitly, so a runner image change is a deliberate
+# edit. The toolchain comes from rust-toolchain.toml, and the build profiles
+# come from Cargo.toml: dev for tests, shipping for the deployed binary.
+# The benchmark (apps/burrow-bench) is never run here.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  lint:
+    name: Lint (fmt, clippy)
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+  test:
+    name: Build and test (dev profile)
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build --locked --workspace --all-targets
+      - run: cargo test --locked --workspace
+
+  shipping:
+    name: Shipping build (no DWARF)
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build --locked --profile shipping -p burrowdns
+      - name: Blocklist memory bound (1M entries, release)
+        run: cargo test --locked -p burrow-rules --release --test block_1m -- --ignored
+      - name: Check the shipping binary has no DWARF and keeps its symbols
+        # The shipping profile strips debuginfo but keeps the symbol table, so
+        # panic backtraces still name functions. Assert both halves.
+        run: |
+          f=target/shipping/burrowdns
+          ls -l "$f"
+          sections="$(readelf -S "$f")"
+          if grep -q '\.debug_' <<<"$sections"; then
+            echo "::error::$f carries DWARF sections; the shipping profile must strip debuginfo"
+            exit 1
+          fi
+          if ! grep -q '\.symtab' <<<"$sections"; then
+            echo "::error::$f has no .symtab; panic backtraces would lose function names"
+            exit 1
+          fi
+          echo "$f: no DWARF sections, .symtab present"
+
+  deploy-files:
+    name: Deploy files
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build --locked -p burrowdns
+      - name: Check example and minimal configs
+        run: |
+          for f in deploy/config.example.toml deploy/config.minimal.toml; do
+            ./target/debug/burrowdns check --no-files --config "$f"
+          done
+      - name: Create the burrowdns user the unit refers to
+        run: sudo systemd-sysusers deploy/sysusers.d/burrowdns.conf
+      - name: Verify the systemd unit
+        # ExecStart must name an existing executable, so verify a temporary
+        # copy that points at the built binary.
+        run: |
+          T="$(mktemp -d)"
+          sed "s#/usr/local/bin/burrowdns#$PWD/target/debug/burrowdns#" \
+            deploy/burrowdns.service > "$T/burrowdns.service"
+          systemd-analyze verify --man=no "$T/burrowdns.service"
+      - name: Lint JSON (Grafana dashboards, Elasticsearch templates)
+        run: |
+          for f in deploy/grafana/*.json deploy/elasticsearch/*.json; do
+            echo "jq $f"
+            jq empty "$f"
+          done
+
+  supply-chain:
+    name: Supply chain (deny, audit)
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      # Exact versions, kept equal to tools/opencode/Containerfile's.
+      # Dependabot does not update `with:` inputs: bump these by hand together
+      # with the channel in rust-toolchain.toml.
+      - uses: taiki-e/install-action@b80e2bb2635f28eb98b9fce1e2f0887e1535c6b2 # v2.90.0
+        with:
+          tool: cargo-deny@0.22.2,cargo-audit@0.23.0
+      - run: cargo deny check
+      - run: cargo audit

@@ -1,4 +1,6 @@
 .code-graph/
-.code-grapgh.db
+.code-graph.db
 target/
 .venv/
+.cache/
+.claude/worktrees/

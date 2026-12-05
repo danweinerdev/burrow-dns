@@ -1,0 +1,56 @@
+# Dependabot version updates. Security updates for Cargo advisories are a
+# repository setting (Settings > Code security), not configured here.
+#
+# Weekly, grouped so routine bumps arrive as a few PRs rather than dozens.
+# Major bumps stay as individual PRs: they are the ones that need reading.
+version: 2
+
+updates:
+  # Crates: Cargo.toml manifests and Cargo.lock for the whole workspace.
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 10
+    commit-message:
+      prefix: "deps"
+    groups:
+      cargo-minor-patch:
+        update-types: [minor, patch]
+
+  # The pinned toolchain in rust-toolchain.toml. CI, the OpenCode sandbox
+  # image (tools/opencode/Containerfile) and claude-container.sh all follow
+  # this file. A toolchain PR must also bump the pinned cargo-deny and
+  # cargo-audit versions in ci.yml and tools/opencode/Containerfile by hand.
+  - package-ecosystem: rust-toolchain
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: "toolchain"
+
+  # Actions in .github/workflows, pinned by commit SHA with a version comment;
+  # Dependabot updates the SHA and the comment together.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: "ci"
+    groups:
+      actions:
+        patterns: ["*"]
+
+  # Base images in tools/claude/Containerfile (the Claude Code dev container).
+  # tools/opencode/Containerfile builds FROM the local OpenCode2 base image
+  # only, which no registry knows about, so there is nothing to track there.
+  - package-ecosystem: docker
+    directory: /tools/claude
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: "container"

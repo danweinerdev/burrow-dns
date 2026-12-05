@@ -10,6 +10,14 @@ code:
   - deploy
   - apps/burrow-bench
   - README.md
+  - .github/workflows
+  - .github/dependabot.yml
+  - tools/opencode/Containerfile
+  - .containerignore
+  - .opencode-sandbox.json
+  - tools/claude
+  - claude-container.sh
+  - deny.toml
 parent: null
 children: []
 related: []
@@ -88,6 +96,8 @@ A Cargo workspace. Each crate is testable on its own; only `apps/burrowdns` wire
 | Deployment | `deploy/` | systemd unit, sysusers and sysctl drop-ins; `config.example.toml` (every option) and `config.minimal.toml` (passes `check` with no certs or secrets); `conf.d/` example drop-ins; `grafana/` dashboard for the InfluxDB measurements; `elasticsearch/` operator-applied index template and ILM policy (delete after 30 days) for the query data stream |
 | Bench | `apps/burrow-bench` | Load generator that runs the server against fake upstreams with a 1M-entry blocklist and asserts the § Performance targets. It is a development tool and is not deployed. |
 | Build profiles | `Cargo.toml` | Three profiles. `dev` (also used by tests) carries basic debug info: line tables only for workspace crates and none for dependencies. `release` is Cargo's optimised build with line tables, for local testing and profiling; it is not what ships. `shipping` is the deployed binary: it inherits `release`, adds fat LTO and `codegen-units = 1`, sets `debug = false` and `strip = "debuginfo"` (no DWARF; the symbol table stays so panic backtraces keep function names), and panics unwind. The README's build and install steps and the § Performance targets use `shipping`. |
+| Dev sandbox | `tools/opencode/Containerfile`, `.containerignore`, `.opencode-sandbox.json`; `tools/claude/`, `claude-container.sh` | Two development images, neither deployed. The OpenCode image (`tools/opencode/Containerfile`, built with the repository root as the build context, so `.containerignore` stays at the root) is layered on a local base image, with the toolchain from `rust-toolchain.toml` and the CI tools (gcc, clippy, rustfmt, cargo-deny, cargo-audit, systemd-analyze); its base is local, so Dependabot does not track it. `.opencode-sandbox.json` stays at the root and points at it. The Claude Code image (`tools/claude/Containerfile`, started by `claude-container.sh`) is built from a public Fedora base, which Dependabot does track. Both run as an unprivileged user, not root, and mount the repository's `.cache/cargo` and `.cache/target` as caches. |
+| CI | `.github/workflows/ci.yml`, `.github/dependabot.yml`, `deny.toml` | Runs on every pull request (and on pushes to main), on Linux only, on the newest GitHub Linux runner named explicitly (`ubuntu-26.04`), with the toolchain pinned in `rust-toolchain.toml`. Jobs: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo build --workspace --all-targets` (dev) and `cargo test --workspace`; `cargo build --profile shipping -p burrowdns`, which also checks that the binary carries no DWARF sections; `cargo test --release` of the ignored 1M-entry blocklist memory test (`block_1m`); `burrowdns check --no-files` on both example configs; `systemd-analyze verify` of the unit; a JSON lint of `deploy/grafana` and `deploy/elasticsearch`; `cargo deny check` (licences, bans, sources, advisories); `cargo audit`. cargo-deny and cargo-audit are pinned to exact versions, the same in `ci.yml` and the sandbox `tools/opencode/Containerfile`, and are bumped by hand together with the `rust-toolchain.toml` channel (Dependabot can't update them). Every `cargo` build, clippy and test step runs with `--locked`. Tests that need IPv6 fail on a host without it unless `BURROW_TEST_NO_IPV6=1` is set. Tests that depend on file permissions fail with a clear message when the suite runs as root, rather than being skipped. The benchmark is never run in CI. Dependabot opens weekly version-update PRs for the Cargo crates, the `rust-toolchain.toml` channel, the GitHub Actions (pinned by commit SHA) and the base images of `tools/claude/Containerfile`; minor and patch crate bumps and all action bumps are grouped, and each major crate bump gets its own PR. |
 
 `README.md` is the operator guide: install, client setup, certificates, reload, exporters and the privacy model.
 

@@ -1,0 +1,126 @@
+# Containerfile — Burrow development sandbox for OpenCode2.
+#
+# This is the developer image, not the deployed server: it is built and run
+# by `opencode-container` from .opencode-sandbox.json and is never shipped.
+# (tools/claude/Containerfile is the other development image.)
+#
+# Layered onto the local OpenCode2 base image; .opencode-sandbox.json points
+# the launcher at tools/opencode/Containerfile, with the repository root as
+# the build context (so the root .containerignore applies), and
+# `opencode-container` builds it on first use (the base image must already
+# exist locally).
+#
+# Adds what the repository's CI (.github/workflows/ci.yml) runs:
+#   - Rust, at the channel pinned in rust-toolchain.toml (read from that file
+#     at build time, so a Dependabot toolchain bump needs no edit here), with
+#     rustfmt and clippy for cargo fmt / clippy / build / test.
+#   - gcc: rustc's linker driver on Linux, and the C compiler `ring` (the
+#     rustls crypto provider) builds its C and assembly with.
+#   - cargo-deny and cargo-audit (supply-chain job), compiled in a throwaway
+#     builder stage so compiler artifacts stay out of the final image. The
+#     builder is the same base image, so the binaries match its glibc.
+#   - systemd, for `systemd-analyze verify` on deploy/burrowdns.service.
+#     jq (JSON lint) and git already come with the base.
+#
+# No project source is copied in: the workspace is bind-mounted at runtime.
+# CARGO_HOME and CARGO_TARGET_DIR live under /cache, which
+# .opencode-sandbox.json bind-mounts from .cache/cargo and .cache/target in
+# the workspace (the same layout claude-container.sh uses), so registry,
+# git and build caches survive across runs and are shared between the two.
+#
+# Rebuild the image after rust-toolchain.toml changes; until then rustup in
+# the container downloads the new channel on first use.
+
+ARG BASE_IMAGE=opencode2:latest
+
+# ---------------------------------------------------------------------------
+# Stage 1: builder — cargo tools only.
+# ---------------------------------------------------------------------------
+FROM ${BASE_IMAGE} AS builder
+
+USER root
+RUN dnf install -y --setopt=install_weak_deps=False gcc make rustup \
+    && dnf clean all
+
+ENV RUSTUP_HOME=/opt/rust/rustup \
+    CARGO_HOME=/opt/rust/cargo \
+    PATH=/opt/rust/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+RUN rustup-init -y --no-modify-path --default-toolchain stable --profile minimal
+
+# Exact versions, kept equal to .github/workflows/ci.yml's so the sandbox and
+# CI check with the same tools. Bump them by hand together with the channel
+# in rust-toolchain.toml (Dependabot can't see either pin).
+ARG CARGO_DENY_VERSION=0.22.2
+ARG CARGO_AUDIT_VERSION=0.23.0
+RUN set -eux; \
+    cargo install --locked --root /opt/build cargo-deny --version "${CARGO_DENY_VERSION}"; \
+    cargo install --locked --root /opt/build cargo-audit --version "${CARGO_AUDIT_VERSION}"
+
+# ---------------------------------------------------------------------------
+# Stage 2: the sandbox image.
+# ---------------------------------------------------------------------------
+FROM ${BASE_IMAGE}
+
+# The launcher always passes these build args; declare them so the build does
+# not warn about unused args and so cache dirs can be chowned to the user.
+ARG USER_UID=1000
+ARG USER_GID=1000
+ARG USERNAME=dev
+ARG LOCAL_PROVIDERS_SHA256=absent
+
+USER root
+
+RUN set -eux; \
+    dnf install -y --setopt=install_weak_deps=False gcc make systemd rustup; \
+    dnf clean all; \
+    rm -rf /var/cache/dnf
+
+# Packages installed here must not widen the base's setuid policy.
+RUN /usr/local/libexec/opencode-setuid-policy "$(cat /etc/opencode-nested-podman)"
+
+# Toolchain under /opt/rust, at the channel rust-toolchain.toml pins.
+# RUSTUP_HOME is handed to the dev user so rustup can install a newer channel
+# on demand if rust-toolchain.toml moves before the image is rebuilt.
+# rustup's proxies (cargo, rustc, rustup) live in /opt/rust/cargo/bin;
+# CARGO_HOME at runtime is /cache/cargo.
+COPY rust-toolchain.toml /tmp/rust-toolchain.toml
+ENV RUSTUP_HOME=/opt/rust/rustup
+RUN set -eux; \
+    channel="$(sed -n 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' /tmp/rust-toolchain.toml)"; \
+    [ -n "${channel}" ] || { echo "no channel in rust-toolchain.toml" >&2; exit 1; }; \
+    mkdir -p /opt/rust/rustup /opt/rust/cargo; \
+    CARGO_HOME=/opt/rust/cargo rustup-init -y --no-modify-path \
+        --default-toolchain "${channel}" --profile minimal \
+        --component rustfmt --component clippy --component rust-src \
+        --component rust-analyzer; \
+    echo "${channel}" > /opt/rust/channel; \
+    rm -f /tmp/rust-toolchain.toml
+
+COPY --from=builder /opt/build/bin/cargo-deny /opt/build/bin/cargo-audit \
+                    /opt/rust/cargo/bin/
+
+RUN set -eux; \
+    chown -R "${USER_UID}:${USER_GID}" /opt/rust; \
+    chmod -R a+rX /opt/rust; \
+    install -d -m 0755 -o "${USER_UID}" -g "${USER_GID}" \
+        /cache /cache/cargo /cache/target
+
+ENV CARGO_HOME=/cache/cargo \
+    CARGO_TARGET_DIR=/cache/target \
+    CARGO_TERM_COLOR=always \
+    PATH=/cache/cargo/bin:/opt/rust/cargo/bin:/opt/mcp/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+LABEL io.opencode.local-providers-sha256="${LOCAL_PROVIDERS_SHA256}"
+
+# Smoke check: the pinned toolchain and the CI tools.
+RUN set -eux; \
+    rustc --version | grep -Eq "^rustc $(sed 's/\./\\./g' /opt/rust/channel)[. ]"; \
+    cargo fmt --version >/dev/null; \
+    cargo clippy --version >/dev/null; \
+    cargo deny --version >/dev/null; \
+    cargo audit --version >/dev/null; \
+    gcc --version >/dev/null; \
+    systemd-analyze --version >/dev/null; \
+    jq --version >/dev/null
+
+USER ${USER_UID}:${USER_GID}
