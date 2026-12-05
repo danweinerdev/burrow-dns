@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "apps/burrowdns"]
+members = ["crates/*", "apps/burrowdns", "apps/burrow-bench"]
 
 [workspace.package]
 edition = "2024"
