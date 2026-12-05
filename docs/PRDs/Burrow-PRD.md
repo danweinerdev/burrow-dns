@@ -78,6 +78,7 @@ A Cargo workspace. Each crate is testable on its own; only `apps/burrowdns` wire
 | Names & rules | `crates/burrow-rules` | Name matching (exact + `*.` wildcard, most-specific), local record set, allow/deny sets, blocklist parsing and compact storage. Query names are matched on their wire labels: a label containing a dot, a backslash or binary bytes is one label, so it can neither stand in for a name boundary nor slip past a wildcard. |
 | Cache | `crates/burrow-cache` | LRU answer cache, TTL clamping, negative caching, serve-stale |
 | Upstreams | `crates/burrow-upstream` | UDP (+TCP fallback), DoT and DoH clients, bootstrap IPs, health tracking, fastest-healthy selection |
+| Telemetry | `crates/burrow-telemetry` | Query events, counters, the process-wide panic hook, Elasticsearch and InfluxDB exporters, stats endpoint |
 | Build profiles | `Cargo.toml` | Three profiles. `dev` (also used by tests) carries basic debug info: line tables only for workspace crates and none for dependencies. `release` is Cargo's optimised build with line tables, for local testing and profiling; it is not what ships. `shipping` is the deployed binary: it inherits `release`, adds fat LTO and `codegen-units = 1`, sets `debug = false` and `strip = "debuginfo"` (no DWARF; the symbol table stays so panic backtraces keep function names), and panics unwind. The README's build and install steps and the § Performance targets use `shipping`. |
 
 The seam between `burrow-rules`/`burrow-cache` (pure, synchronous data structures) and `burrow-server`/`burrow-upstream` (async I/O) is deliberate: matching, blocking and caching are unit-tested without sockets.
@@ -144,6 +145,25 @@ DNS wire format (parsing, serialisation, record types, EDNS) comes from `hickory
 - **Serve-stale:** when all upstreams for a query fail, or the query cannot be forwarded because the forwarding budget is exhausted (see Performance), an expired entry within the configurable stale window (default 1 day) is returned with TTL 30 s (RFC 8767). Stale answers count as cache hits.
 - Local records and blocked answers never enter the cache.
 - **Reload keeps contents:** a reload applies new `[cache]` settings to the live cache without clearing it. A smaller `capacity` evicts least-recently-used entries down to the new size. New `min_ttl`/`max_ttl` apply to entries inserted afterwards; existing entries keep their expiry. A new `stale_window` applies at once. A reload that adds, removes or changes any `[[forward]]` rule, changes `local.private_zones`, or changes the servers of any upstream group clears the cache, because entries may have come from the old route; any other reload keeps it. Only a restart otherwise empties the cache.
+
+### Telemetry
+
+- **Query event:** one per query — timestamp, instance name, client IP, client name (from the optional config map), transport, qname, qtype, rcode, action (`local`, `blocked`, `cached`, `stale`, `forwarded`, `refused`, `error`), upstream (if forwarded or tried), latency, block source (if blocked), answer data. Answer data is at most 256 bytes per entry and 2 KiB in all; a cut entry ends with `…`.
+- **Counters:** in memory, reset on restart — totals by transport, rcode and action; cache hits/misses; `cache_oversize` (answers over 4 KiB, served but not cached); per-upstream latency percentiles and errors; blocklist entry counts; exporter queue depth and drop counts; queries answered without forwarding because the forwarding budget was exhausted (`forward_budget_exhausted`); panics caught since start (`panics`); connections closed by the per-client limit (`conn_limited`). Each keyed counter (by upstream, block source, rcode) holds at most 64 distinct keys; further keys fold into `other`.
+- **Elasticsearch exporter:** per-query events are sent with the bulk API in batches (size and interval configurable) to a configured data stream (default `logs-burrowdns-default`), using `create` operations. The operator owns the index template and ILM policy. The server never creates or changes templates, policies or indices, so its credentials need only write access to that data stream.
+- **InfluxDB exporter:** aggregated counters written every N seconds (default 10) as line protocol through the v2 write API (org, bucket, token), tagged with the instance name.
+- **Failure handling:** each exporter has a bounded in-memory queue and retries with exponential backoff. When full, the oldest events are dropped and a drop counter increments. The bounded channels that carry events to the control plane and to the Elasticsearch exporter drop the newest event when full, and count it. A whole-request 3xx, or a 4xx other than 429, is permanent (exporters never follow redirects; the logged reason names the `Location`, redacted like a list URL, and logged bodies are capped at 512 bytes): that batch is dropped and counted, not retried. Exporting never blocks or delays a DNS answer. Elasticsearch credentials that cannot be sent as a header (an API key with a line break or other control character inside) are logged once at error, without the secret; every batch is then dropped and counted as permanent until a reload supplies usable credentials.
+- **Exporter auth:** Elasticsearch authenticates with an API key or basic auth (username and password). InfluxDB authenticates with a token.
+- **Exporter transport:** an exporter URL must use `https://`, unless its host is a private IP literal (RFC 1918, ULA, loopback, link-local or CGNAT `100.64.0.0/10`) or `localhost` (counted as loopback and never looked up), or the exporter sets `allow_plaintext = true`, which logs a warning at every start and reload. Any other host name is never assumed private. `allow_plaintext` on an `https://` URL is a `check` error. `check` rejects a public `http://` exporter without the flag. An exporter URL must not carry a user name or password (`check` error); authentication uses the exporter’s dedicated settings, with secrets read from `*_file` keys.
+- **Exporter TLS:** each exporter takes an optional `ca` path to a PEM bundle that is trusted in addition to the bundled Mozilla roots, for LAN servers with self-signed or private-CA certificates.
+- **Secrets from files:** secrets are only ever read from files named by `*_file` keys (`api_key_file`, `password_file`, `token_file`). The main config holds no secrets. Secret files are re-read on SIGHUP.
+- **Stats endpoint:** optional, read-only HTTP on a configurable address (default loopback): `/metrics` in Prometheus text format and `/stats` as JSON, both serving current counters.
+- **Instance identity:** every exported document and point carries the configured instance name so the two VMs are distinguishable.
+- **Internal lookups:** the server resolves host names it needs itself through its own pipeline in-process, with no sockets and no system resolver. That covers exporter URLs and blocklist URLs. Local records, rules, the cache and forwarding apply as for any client.
+  - They are not subject to the client ACL.
+  - They emit normal query events with transport `internal`, client IP `127.0.0.1`, and a client name naming the component (e.g. `burrowdns:influxdb`, `burrowdns:blocklist`).
+  - They are counted like any other query.
+  - Upstreams never need this path, because they connect to their bootstrap IPs.
 
 ### Configuration and Operation
 
@@ -278,4 +298,28 @@ listen = "127.0.0.1:9153"
 | `stats.listen` | `127.0.0.1:9153` (when `[stats]` is present) | |
 
 Unknown keys are an error. A `blocking.lists` entry containing `://` must be an http(s) URL; anything else is a file path. `[clients.names]` keys are single IPs.
+
+### Query event (Elasticsearch document)
+
+```json
+{
+  "@timestamp": "2026-11-02T21:14:03.120Z",
+  "instance": "dns-a",
+  "client": { "ip": "192.168.1.20", "name": "kitchen-tv" },
+  "transport": "doh",
+  "query": { "name": "example.com", "type": "AAAA" },
+  "rcode": "NOERROR",
+  "action": "forwarded",
+  "upstream": "https://cloudflare-dns.com/dns-query",
+  "latency_ms": 12.4,
+  "block_source": null,
+  "answers": ["2606:2800:21f:cb07:6820:80da:af6b:8b2c"]
+}
+```
+
+### InfluxDB measurements
+
+Line protocol, tagged `instance`: `dns_queries` (fields per action/transport/rcode), `dns_cache` (hits, misses, entries, `cache_oversize`), `dns_upstream` (tagged `upstream`: p50/p95/p99 latency, errors, healthy), `dns_blocklist` (entries per source), `dns_export` (tagged `exporter`: queue depth, dropped). `dns_queries` also carries `refused_suppressed`, `forward_budget_exhausted` and `conn_limited`. `dns_process` carries `panics`.
+
+Tags are limited to low-cardinality values (instance, transport, rcode, action, upstream, block source). Query names and client IPs are never InfluxDB tags or fields.
 
