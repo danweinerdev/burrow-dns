@@ -76,6 +76,7 @@ A Cargo workspace. Each crate is testable on its own; only `apps/burrowdns` wire
 |---|---|---|
 | Config | `crates/burrow-config` | TOML schema, defaults, validation, `check` diagnostics |
 | Names & rules | `crates/burrow-rules` | Name matching (exact + `*.` wildcard, most-specific), local record set, allow/deny sets, blocklist parsing and compact storage. Query names are matched on their wire labels: a label containing a dot, a backslash or binary bytes is one label, so it can neither stand in for a name boundary nor slip past a wildcard. |
+| Cache | `crates/burrow-cache` | LRU answer cache, TTL clamping, negative caching, serve-stale |
 | Build profiles | `Cargo.toml` | Three profiles. `dev` (also used by tests) carries basic debug info: line tables only for workspace crates and none for dependencies. `release` is Cargo's optimised build with line tables, for local testing and profiling; it is not what ships. `shipping` is the deployed binary: it inherits `release`, adds fat LTO and `codegen-units = 1`, sets `debug = false` and `strip = "debuginfo"` (no DWARF; the symbol table stays so panic backtraces keep function names), and panics unwind. The README's build and install steps and the § Performance targets use `shipping`. |
 
 The seam between `burrow-rules`/`burrow-cache` (pure, synchronous data structures) and `burrow-server`/`burrow-upstream` (async I/O) is deliberate: matching, blocking and caching are unit-tested without sockets.
@@ -111,6 +112,17 @@ DNS wire format (parsing, serialisation, record types, EDNS) comes from `hickory
 - **Blocked answer:** configurable per server: `null` (A → `0.0.0.0`, AAAA → `::`, other types NODATA; default) or `nxdomain`. Blocked answers carry a short TTL (`blocking.blocked_ttl`). Blocked answers without records (NXDOMAIN, and NODATA for non-address types) carry a synthetic SOA in the authority section. Its owner is the blocked name, its primary server `burrowdns.invalid.`, and its TTL and MINIMUM equal `blocked_ttl`, so clients cache the negative answer for that long (RFC 2308).
 - **Attribution:** each blocked query records which list or inline rule matched.
 - **Footprint:** 1M blocklisted domains fit within the memory budget (see Performance).
+
+### Cache
+
+- **LRU** keyed by (name, type, class, DO, CD), default capacity 100k entries, split over 8 shards (a capacity below 8 rounds up to 8). A client asking for DNSSEC records (DO) or for unvalidated data (CD) never gets an entry cached for a client that asked differently.
+- **Oversize answers:** an answer whose DNS wire size exceeds 4 KiB is served to the client but not cached; each such answer increments `cache_oversize` (stats, `/metrics` and `dns_cache`).
+- **AD on hits:** each entry stores the upstream's AD bit. A hit returns it only to a client that set DO or AD in its query (RFC 6840 § 5.8); other clients get AD clear, the same as from the upstream. A serve-stale answer always has AD clear, because its signatures may have expired since it was validated.
+- **TTLs:** upstream TTLs are honoured, clamped to configurable `min_ttl`/`max_ttl`; answers are returned with the remaining TTL.
+- **Negative caching:** NXDOMAIN and NODATA are cached per RFC 2308 using the smaller of the SOA's TTL and its MINIMUM, clamped.
+- **Serve-stale:** when all upstreams for a query fail, or the query cannot be forwarded because the forwarding budget is exhausted (see Performance), an expired entry within the configurable stale window (default 1 day) is returned with TTL 30 s (RFC 8767). Stale answers count as cache hits.
+- Local records and blocked answers never enter the cache.
+- **Reload keeps contents:** a reload applies new `[cache]` settings to the live cache without clearing it. A smaller `capacity` evicts least-recently-used entries down to the new size. New `min_ttl`/`max_ttl` apply to entries inserted afterwards; existing entries keep their expiry. A new `stale_window` applies at once. A reload that adds, removes or changes any `[[forward]]` rule, changes `local.private_zones`, or changes the servers of any upstream group clears the cache, because entries may have come from the old route; any other reload keeps it. Only a restart otherwise empties the cache.
 
 ### Configuration and Operation
 

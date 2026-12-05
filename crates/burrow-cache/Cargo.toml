@@ -1,0 +1,15 @@
+[package]
+name = "burrow-cache"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Sharded LRU answer cache with TTL clamping, negative caching and serve-stale for Burrow"
+
+[lints]
+workspace = true
+
+[dependencies]
+hickory-proto.workspace = true
+lru = "0.19.0"
+parking_lot = "0.13.0"
