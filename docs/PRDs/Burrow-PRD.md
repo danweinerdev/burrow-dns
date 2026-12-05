@@ -75,6 +75,7 @@ A Cargo workspace. Each crate is testable on its own; only `apps/burrowdns` wire
 | Component | Location | Owns |
 |---|---|---|
 | Config | `crates/burrow-config` | TOML schema, defaults, validation, `check` diagnostics |
+| Names & rules | `crates/burrow-rules` | Name matching (exact + `*.` wildcard, most-specific), local record set, allow/deny sets, blocklist parsing and compact storage. Query names are matched on their wire labels: a label containing a dot, a backslash or binary bytes is one label, so it can neither stand in for a name boundary nor slip past a wildcard. |
 | Build profiles | `Cargo.toml` | Three profiles. `dev` (also used by tests) carries basic debug info: line tables only for workspace crates and none for dependencies. `release` is Cargo's optimised build with line tables, for local testing and profiling; it is not what ships. `shipping` is the deployed binary: it inherits `release`, adds fat LTO and `codegen-units = 1`, sets `debug = false` and `strip = "debuginfo"` (no DWARF; the symbol table stays so panic backtraces keep function names), and panics unwind. The README's build and install steps and the § Performance targets use `shipping`. |
 
 The seam between `burrow-rules`/`burrow-cache` (pure, synchronous data structures) and `burrow-server`/`burrow-upstream` (async I/O) is deliberate: matching, blocking and caching are unit-tested without sockets.
@@ -82,6 +83,34 @@ The seam between `burrow-rules`/`burrow-cache` (pure, synchronous data structure
 DNS wire format (parsing, serialisation, record types, EDNS) comes from `hickory-proto`. Listeners, the query pipeline, upstream clients, health tracking and caching are this project's own code. Hickory's server and resolver crates are not used, so pipeline order, upstream selection and serve-stale stay under this project's control.
 
 ## Features
+
+### Local Records
+
+- **Several records per name:** a name can hold any mix of types and several values per type. All values for a name and type are returned together as one record set; exact duplicates are merged. `value` takes a string or a list (`value = ["192.168.1.10", "192.168.1.11"]`), and separate entries for the same name and type merge into the same set. A CNAME can't share its name with any other record; `check` rejects it (RFC 1034 §3.6.2).
+- **Types:** A, AAAA, CNAME, TXT, MX, SRV, PTR.
+- **Wildcards:** names may be exact (`nas.lan`) or wildcard (`*.dev.lan`); `*.x` matches any name below `x` but not `x` itself; most specific wins.
+- **Names are ASCII:** every name, and every name inside a value, is stored in its IDNA (punycode) form, lowercased, without a trailing dot. `bücher.lan` matches the query `xn--bcher-kva.lan`. This also applies to deny, allow and forward names. `check` rejects a name that isn't valid IDNA or isn't DNS-safe (letters, digits, `-` not first, `_`; labels of 1–63 bytes; 253 bytes at most).
+- **Authoritative names:** once any record is defined for a name, queries for other types of that name return NODATA (NOERROR, empty answer) and are never forwarded. A local NODATA answer carries a synthetic SOA in the authority section, the same shape as for blocked answers (owner = the queried name, primary server `burrowdns.invalid.`), with TTL and MINIMUM equal to `local.default_ttl`.
+- **Automatic PTR:** each A/AAAA record produces the matching reverse record unless disabled for that record.
+- **TTL:** a global default (300 s) that each record may override.
+- **CNAME chasing:** a local CNAME whose target is not local is resolved through the normal pipeline (blocking, forwarding and the private-name rule apply) and the full chain is returned. Local chains are followed for at most 8 hops; a loop or a longer chain returns the CNAMEs collected so far. A local chain that ends at a defined name without the requested type returns the CNAME chain alone.
+- **Exact beats wildcard per name:** if an exact name is defined, a matching wildcard's records never apply to it, for any type. Types the exact name lacks get NODATA.
+- **Generated PTR details:** a generated PTR inherits the TTL of the A or AAAA record it comes from. It is skipped whenever any explicit PTR exists at the same reverse name.
+- **Unsigned:** local, blocked and private-name answers carry no RRSIGs and always have AD clear, whatever DO or CD the client sent. Blocked and private-name NXDOMAIN answers have AA clear. A local CNAME chain that ends in a blocked or private name keeps AA set, because the chain itself is local data.
+- **Hosts shorthand:** `[local.hosts]` maps a name to an address or a list of addresses, e.g. `"nas.lan" = "192.168.1.10"`. The type (A or AAAA) is inferred from the address, PTR records are generated, and the TTL is `local.default_ttl`.
+- **Zone blocks:** `[local.zone."lab.lan"]` holds names relative to the zone (`web`, `"*.dev"`, and `"@"` for the apex), each mapped to a table of type = value or list, e.g. `web = { A = "192.168.1.30", TXT = "v=1" }`. Value formats are the same as in `[[local.records]]`. Names in values (CNAME, MX, SRV and PTR targets) are always absolute; `check` warns when one has no dot. Optional `ttl` and `ptr = false` keys apply to that name's records.
+- **One record set, three forms:** a name gets its records from exactly one form (records, hosts or zone) and one file; anything else is an error naming both locations. Each `[local.hosts]` key and each `[local.zone]` entry is its own place. Several `[[local.records]]` entries for the same name within one file combine into one set; duplicates merge, and a CNAME stands alone.
+- **ANY queries:** answered per RFC 8482. For a locally defined name, a single record set is returned, preferring A, then AAAA, then the first defined type. ANY for any other name is forwarded unchanged.
+
+### Blocking
+
+- **Sources:** blocklists are URLs or local files in hosts format (`0.0.0.0 domain`) or plain domain-per-line format; comments and blank lines are ignored. A list entry blocks exactly that name, not its subdomains. Inline deny rules in config support exact and wildcard names; wildcards are how subdomains are blocked. A list entry is a string (a URL or a file path), or, for a URL, a table `{ url = "…", name = "…", allow_plaintext = true }` (both keys optional).
+- **List transport:** a URL list must use `https://`, unless its host is a private IP literal (RFC 1918, ULA, loopback, link-local or CGNAT `100.64.0.0/10`) or `localhost` (counted as loopback and never looked up), or the entry sets `allow_plaintext = true`. Any other host name is never assumed private, so an `http://` list on a LAN host name needs the flag too. `check` rejects a public `http://` list without the flag, and `allow_plaintext` on an `https://` list. An allowed one logs a warning at every start and reload, like a plaintext upstream. A redirect never downgrades from `https` to `http`, and every `http` hop to a public address needs the list's `allow_plaintext`; an `http` hop to a private address stays allowed. A list URL must not carry a user name or password (`check` error); a private list can authenticate with a query token.
+- **List names:** a file list is displayed by its path as written. A list is displayed in logs, metrics and query events by its `name`, or, without one, by its URL as `scheme://host[:port]/path` with any query shown as `?…` and any fragment as `#…`. Nothing derived from a query or fragment is ever shown. Two lists with the same display name are a `check` error that suggests a `name`; this also catches a list configured twice with the same URL or path text. A list keeps its display name, and its previous names, when only its token changes. A failed fetch keeps that list's own previous names, including names another list also contains.
+- **Allowlist:** exact and wildcard names in config that bypass all blocking.
+- **Blocked answer:** configurable per server: `null` (A → `0.0.0.0`, AAAA → `::`, other types NODATA; default) or `nxdomain`. Blocked answers carry a short TTL (`blocking.blocked_ttl`). Blocked answers without records (NXDOMAIN, and NODATA for non-address types) carry a synthetic SOA in the authority section. Its owner is the blocked name, its primary server `burrowdns.invalid.`, and its TTL and MINIMUM equal `blocked_ttl`, so clients cache the negative answer for that long (RFC 2308).
+- **Attribution:** each blocked query records which list or inline rule matched.
+- **Footprint:** 1M blocklisted domains fit within the memory budget (see Performance).
 
 ### Configuration and Operation
 

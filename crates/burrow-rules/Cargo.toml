@@ -1,0 +1,17 @@
+[package]
+name = "burrow-rules"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Name matching, local records, allow/deny rules and compact blocklist storage for Burrow"
+
+[lints]
+workspace = true
+
+[dependencies]
+burrow-config.workspace = true
+hickory-proto.workspace = true
+
+[dev-dependencies]
+stats_alloc = "0.1.10"

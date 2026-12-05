@@ -28,6 +28,7 @@ url = "2"
 webpki-roots = "1.0.11"
 
 burrow-config = { path = "crates/burrow-config" }
+burrow-rules = { path = "crates/burrow-rules" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
