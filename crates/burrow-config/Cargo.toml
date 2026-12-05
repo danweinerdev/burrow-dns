@@ -16,7 +16,7 @@ glob = "0.3"
 idna = "1"
 ipnet = "2"
 serde = { workspace = true, features = ["derive"] }
-toml = "0.8"
+toml = "1.2"
 # Spans for `check` file:line diagnostics; already in the tree via `toml`.
 toml_edit = { version = "0.22", default-features = false, features = ["parse"] }
 url.workspace = true
