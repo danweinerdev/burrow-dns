@@ -19,7 +19,7 @@
 # ---------------------------------------------------------------------------
 # Stage 1: builder
 # ---------------------------------------------------------------------------
-FROM docker.io/library/fedora:44 AS builder
+FROM docker.io/library/fedora:45 AS builder
 
 RUN dnf install -y --setopt=install_weak_deps=False \
         ca-certificates curl git \
@@ -78,7 +78,7 @@ RUN set -eux; \
 # ---------------------------------------------------------------------------
 # Stage 2: final — the dev image.
 # ---------------------------------------------------------------------------
-FROM docker.io/library/fedora:44
+FROM docker.io/library/fedora:45
 
 ARG USER_UID=1000
 ARG USER_GID=1000
