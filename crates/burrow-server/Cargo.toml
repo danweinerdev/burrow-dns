@@ -1,0 +1,36 @@
+[package]
+name = "burrow-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "UDP, TCP, DoT and DoH listeners, the query pipeline, TLS reload and blocklist refresh for Burrow"
+
+[lints]
+workspace = true
+
+[dependencies]
+arc-swap = "1.9.3"
+base64 = "0.23.1"
+bytes.workspace = true
+flate2 = { version = "1.1.10", default-features = false, features = ["rust_backend"] }
+burrow-cache.workspace = true
+burrow-config.workspace = true
+burrow-rules.workspace = true
+burrow-telemetry.workspace = true
+burrow-upstream.workspace = true
+hickory-proto.workspace = true
+http-body-util.workspace = true
+hyper = { workspace = true, features = ["server", "http1", "http2"] }
+hyper-util = { workspace = true, features = ["tokio", "server", "server-auto", "http1", "http2"] }
+nix = { version = "0.32.0", default-features = false, features = ["net", "uio"] }
+rustls.workspace = true
+socket2 = "0.6.5"
+tokio = { workspace = true, features = ["net", "time", "sync", "rt", "macros", "io-util"] }
+tokio-rustls.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+hyper = { workspace = true, features = ["client", "http1", "http2"] }
+rcgen = { workspace = true, features = ["crypto", "pem", "ring"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "time", "sync", "io-util"] }

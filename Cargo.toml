@@ -30,6 +30,7 @@ webpki-roots = "1.0.11"
 burrow-cache = { path = "crates/burrow-cache" }
 burrow-config = { path = "crates/burrow-config" }
 burrow-rules = { path = "crates/burrow-rules" }
+burrow-server = { path = "crates/burrow-server" }
 burrow-telemetry = { path = "crates/burrow-telemetry" }
 burrow-upstream = { path = "crates/burrow-upstream" }
 
