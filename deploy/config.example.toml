@@ -1,0 +1,212 @@
+# Burrow example configuration. Exercises every section.
+# Validate with: burrowdns check --config deploy/config.example.toml
+# Durations are an integer followed by ms, s, m, h or d, optionally summed
+# (for example "1h30m").
+# Secrets are never inline: they are read from the files named by *_file keys.
+#
+# Deployment layout (matches deploy/burrowdns.service):
+#   /etc/burrowdns/config.toml   this file          root:burrowdns 0640
+#   /etc/burrowdns/tls/          DoT/DoH cert + key root:burrowdns 0750, files 0640
+#   /etc/burrowdns/secrets/      exporter secrets   root:burrowdns 0750, files 0640
+#   /etc/burrowdns/lists/        local blocklists   root:burrowdns 0750, files 0640
+# The service runs as the unprivileged user burrowdns (deploy/sysusers.d) and
+# sees /etc/burrowdns read-only; it writes nothing to disk.
+#
+# Reload: `systemctl reload burrowdns` (SIGHUP) re-reads this file and every
+# secret and CA file. Records, rules, allow/deny, blocklist sources, upstreams,
+# client names and exporters apply at once. [cache] applies without clearing
+# the cache, except that changing a [[forward]] rule, local.private_zones or
+# an upstream group's servers clears it (cached answers may have come from the
+# old route). An invalid file is logged and the running config stays. Listener
+# addresses, doh_path, [tls] paths, [stats] and server.instance need
+# `systemctl restart`. Certificate *contents* are re-read automatically
+# (polled every 30 s, and on reload).
+
+# Splitting the config: uncomment to load drop-ins after this file. Paths and
+# globs are relative to this file's directory, matches load in sorted order,
+# a glob matching nothing warns, a literal path that is missing is an error,
+# and only this file may `include`. Tables merge across files;
+# [[local.records]], [[forward]], blocking.lists, blocking.deny and
+# blocking.allow append; any other value (or a [local.hosts] / [local.zone]
+# name) set in two files is an error naming both. `check` lists the files it
+# loaded and names the file and line of each problem. Examples: deploy/conf.d/.
+# include = ["conf.d/*.toml"]
+
+[server]
+# Name stamped on every exported document and point. Make it unique per VM.
+instance = "dns-a"
+# Defaults: both bind the wildcard address on 53, UDP and TCP.
+listen_udp = ["0.0.0.0:53", "[::]:53"]
+listen_tcp = ["0.0.0.0:53", "[::]:53"]
+# DoT and DoH are off unless listed, and need [tls].
+listen_dot = ["0.0.0.0:853"]
+listen_doh = ["0.0.0.0:443"]
+doh_path = "/dns-query"
+# Clients outside these CIDRs are refused. This is the default:
+# allow_clients = ["127.0.0.0/8", "::1/128", "10.0.0.0/8", "172.16.0.0/12",
+#                  "192.168.0.0/16", "fc00::/7", "fe80::/10"]
+# IPv6 clients with global addresses need the LAN's prefix added; no global
+# prefix is allowed by default, for example:
+# allow_clients = ["127.0.0.0/8", "::1/128", "10.0.0.0/8", "172.16.0.0/12",
+#                  "192.168.0.0/16", "fc00::/7", "fe80::/10", "2001:db8:1234::/64"]
+# The once-a-minute summary of refusals that were not logged counts up to this
+# many distinct client addresses exactly; beyond it, it says "more than N"
+# (1 to 65536, default 4096). A reload applies it from the next minute.
+# refusal_summary_capacity = 4096
+
+# Paths need a restart to change; replace the files in place to rotate.
+[tls]
+cert = "/etc/burrowdns/tls/fullchain.pem"
+key  = "/etc/burrowdns/tls/privkey.pem"
+
+[cache]
+capacity = 100000
+min_ttl = 30              # seconds
+max_ttl = 86400           # seconds
+stale_window = "1d"       # serve-stale window when all upstreams fail
+# Answers over 4 KiB on the wire are served but not cached (cache_oversize).
+
+# The group named "default" is required; it handles anything no [[forward]] rule matches.
+[upstreams.default]
+servers = [
+  # tls:// and https:// need bootstrap ips; hostnames are never resolved via DNS.
+  { url = "https://cloudflare-dns.com/dns-query", ips = ["1.1.1.1", "1.0.0.1"] },
+  { url = "tls://dns.quad9.net", ips = ["9.9.9.9", "149.112.112.112"] },
+]
+
+[upstreams.router]
+# udp:// takes an IP literal (port defaults to 53) and no ips; `localhost` means
+# 127.0.0.1 (with one optional trailing dot), e.g. "udp://localhost:5353".
+servers = [{ url = "udp://192.168.1.1" }]
+
+# Conditional forwarding: exact or *. wildcard name, most specific wins.
+[[forward]]
+name = "*.iot.lan"
+group = "router"
+
+# Private names (single labels, home.arpa, local, RFC 6303 reverse zones and
+# local.private_zones) that no local record or [[forward]] rule matches are
+# answered NXDOMAIN and never sent to the default group. To resolve them
+# through the router instead, add rules (a rule always wins):
+# [[forward]]
+# name = "*.lan"
+# group = "router"
+#
+# [[forward]]
+# name = "*.168.192.in-addr.arpa"
+# group = "router"
+
+[local]
+default_ttl = 300         # seconds; each record may override with `ttl`
+private_zones = ["lan"]   # names under these zones never leave the LAN (default ["lan"])
+
+[[local.records]]
+name = "nas.lan"
+type = "A"
+value = ["192.168.1.10", "192.168.1.11"]   # several values form one record set
+
+[[local.records]]
+name = "*.dev.lan"
+type = "A"
+value = "192.168.1.50"
+ptr = false               # skip the automatic reverse record
+
+[[local.records]]
+name = "nas6.lan"
+type = "AAAA"
+value = "fd00::10"
+
+[[local.records]]
+name = "files.lan"
+type = "CNAME"
+value = "nas.lan"
+ttl = 60
+
+[[local.records]]
+name = "lan"
+type = "TXT"
+value = ["homelab", "v=spf1 -all"]
+
+[[local.records]]
+name = "lan"
+type = "MX"
+value = "10 mail.lan"     # "preference name"
+
+[[local.records]]
+name = "_ldap._tcp.lan"
+type = "SRV"
+value = "0 5 389 nas.lan" # "priority weight port target"
+
+[[local.records]]
+name = "10.1.168.192.in-addr.arpa"
+type = "PTR"
+value = "nas.lan"
+
+# Shorthand: a name maps to an address or a list of addresses. A or AAAA is
+# inferred from the address and PTR records are generated.
+[local.hosts]
+"printer.lan" = "192.168.1.40"
+"nas2.lan" = ["192.168.1.12", "fd00::12"]
+
+# A zone block: names are relative to the zone ("@" is the apex), each mapped
+# to a table of type = value. Names inside values (CNAME, MX, SRV, PTR targets)
+# are absolute; `check` warns about one without a dot.
+[local.zone."lab.lan"]
+"@" = { A = "192.168.1.30" }
+web = { A = "192.168.1.31", TXT = "v=1" }
+wiki = { CNAME = "web.lab.lan" }
+"*.dev" = { A = "192.168.1.32", ptr = false }
+
+[blocking]
+response = "null"         # "null" | "nxdomain"
+blocked_ttl = 10          # seconds on blocked answers
+refresh = "24h"           # URL lists are re-fetched on this interval
+# A failed fetch keeps the list's previous contents and is retried on its own
+# backoff: 1 minute, doubling up to `refresh`; only failed lists are retried.
+max_redirects = 3         # redirects followed per list download; 0 disables
+# A list is a URL or a file path, or a table { url = "…", name = "…" }. The
+# optional `name` is what logs, metrics and query events call the list; without
+# one the URL is shown with any query as `?…`. Two lists with the same display
+# name are a `check` error, so give each a `name` when they share a URL. A list
+# keeps its name, and its previous names, when only its token changes.
+lists = [
+  { url = "https://example.org/hosts.txt", name = "example-hosts" },
+  "/etc/burrowdns/lists/custom.txt",
+]
+deny  = ["*.doubleclick.net"]
+allow = ["s.youtube.com"]
+
+[clients.names]
+"192.168.1.20" = "kitchen-tv"
+
+# Optional exporters.
+[export.elasticsearch]
+# https:// is required unless the host is a private IP literal. Set
+# allow_plaintext = true to use an http:// URL on a LAN host name; it logs a
+# warning at every start and reload.
+# allow_plaintext = true
+url = "https://es.lan:9200"
+data_stream = "logs-burrowdns-default"
+queue = 50000
+batch_size = 1000
+batch_interval = "5s"
+# Exactly one auth method: api_key_file, or username + password_file.
+api_key_file = "/etc/burrowdns/secrets/es.key"
+# username = "burrowdns"
+# password_file = "/etc/burrowdns/secrets/es.password"
+ca = "/etc/burrowdns/tls/lan-ca.pem"
+
+[export.influxdb]
+# Same plaintext rule and warning as the Elasticsearch exporter.
+# allow_plaintext = true
+url = "https://influx.lan:8086"
+org = "home"
+bucket = "dns"
+interval = "10s"
+queue = 1000
+token_file = "/etc/burrowdns/secrets/influx.token"
+ca = "/etc/burrowdns/tls/lan-ca.pem"
+
+# Optional read-only /metrics and /stats endpoint (defaults to 127.0.0.1:9153 if listen is omitted).
+[stats]
+listen = "127.0.0.1:9153"

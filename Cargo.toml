@@ -1,0 +1,64 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+rust-version = "1.99.1"
+version = "0.1.0"
+
+[workspace.dependencies]
+# Shared by more than one member. Members add the features they need; TLS is
+# rustls with the ring provider everywhere.
+bytes = "1.12.1"
+clap = { version = "4", features = ["derive"] }
+hickory-proto = "0.26.3"
+http-body-util = "0.1.5"
+hyper = "1.12.0"
+hyper-util = "0.1.21"
+rcgen = { version = "0.14.10", default-features = false }
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+serde = "1.0.229"
+serde_json = "1.0.154"
+tokio = "1.54.1"
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
+tracing = "0.1.44"
+url = "2"
+webpki-roots = "1.0.11"
+
+burrow-config = { path = "crates/burrow-config" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = "warn"
+
+# Build profiles (PRD › Layout › Build profiles).
+#
+# `dev`, also used by tests: line tables only for workspace crates, none for
+# dependencies.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+# `release`: Cargo's optimised build plus line tables. For local testing and
+# profiling; it is not what ships.
+[profile.release]
+debug = "line-tables-only"
+
+# `shipping`: the deployed binary. Inherits `release`, adds fat LTO and one
+# codegen unit, drops DWARF (`strip = "debuginfo"` keeps the symbol table so
+# panic backtraces keep function names), and panics unwind.
+[profile.shipping]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+debug = false
+strip = "debuginfo"
+# Panics unwind (the default), set explicitly so it is never flipped by
+# accident.
+panic = "unwind"
