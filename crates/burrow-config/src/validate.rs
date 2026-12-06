@@ -1000,6 +1000,28 @@ fn is_known_type(t: &str) -> bool {
     )
 }
 
+/// Bytes per TXT character-string; a value is sent split into strings of at
+/// most this many bytes, each with a one-byte length prefix.
+pub const TXT_CHUNK: usize = 255;
+/// The largest record data of one record (RDLENGTH is 16 bits).
+const MAX_RDATA: usize = 65_535;
+
+/// A TXT value, if its record data fits in one record (PRD § Local Records ›
+/// TXT size). A value of n UTF-8 bytes needs n + ⌈n/255⌉ bytes of record data,
+/// or 1 when empty (a single empty string), so 65,279 bytes is the longest.
+fn txt(v: &str) -> Result<String, String> {
+    let n = v.len();
+    let rdata = if n == 0 { 1 } else { n + n.div_ceil(TXT_CHUNK) };
+    if rdata > MAX_RDATA {
+        let max = MAX_RDATA - MAX_RDATA.div_ceil(TXT_CHUNK + 1);
+        return Err(format!(
+            "TXT value is {n} bytes; its record data would be {rdata} bytes, over the \
+             {MAX_RDATA}-byte limit for one record (at most {max} bytes per value)"
+        ));
+    }
+    Ok(v.to_string())
+}
+
 fn record_data(kind: &str, v: &str) -> Result<RecordData, String> {
     let num = |s: &str, what: &str| {
         s.parse::<u16>()
@@ -1016,7 +1038,7 @@ fn record_data(kind: &str, v: &str) -> Result<RecordData, String> {
             .map_err(|_| format!("`{v}` is not an IPv6 address")),
         "CNAME" => target(v).map(RecordData::Cname),
         "PTR" => target(v).map(RecordData::Ptr),
-        "TXT" => Ok(RecordData::Txt(v.to_string())),
+        "TXT" => txt(v).map(RecordData::Txt),
         "MX" => {
             let p: Vec<&str> = v.split_whitespace().collect();
             let [pref, ex] = p[..] else {

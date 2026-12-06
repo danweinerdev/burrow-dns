@@ -424,6 +424,74 @@ async fn include_drop_ins_are_picked_up_kept_on_error_and_removed_on_sighup() {
     assert!(status.success(), "unclean exit: {status:?}\n{}", proc.log());
 }
 
+/// PRD § Local Records › TXT size: a reload that brings a TXT value too long
+/// for one record (65,280 bytes) is rejected as a whole, naming its file and
+/// line, and the running config stays; the longest valid value (65,279
+/// bytes) is accepted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn review_fix_oversized_txt_reload_keeps_the_running_config() {
+    let dir = temp_dir("reload-txt-size");
+    let notify_path = dir.join("notify.sock");
+    let notify = UnixDatagram::bind(&notify_path).unwrap();
+    let dns = free_udp_port();
+    let cfg_path = dir.join("config.toml");
+    std::fs::write(
+        &cfg_path,
+        format!(
+            "include = [\"conf.d/*.toml\"]\n[server]\nlisten_udp = [\"127.0.0.1:{dns}\"]\n\
+             listen_tcp = []\nallow_clients = [\"127.0.0.0/8\"]\n\
+             [upstreams.default]\nservers = [{{ url = \"udp://127.0.0.1:9\" }}]\n{}",
+            include_record("nas.lan", "192.168.1.10")
+        ),
+    )
+    .unwrap();
+    let conf_d = dir.join("conf.d");
+    std::fs::create_dir(&conf_d).unwrap();
+    let drop_in = |txt_len: usize| {
+        format!(
+            "{}[[local.records]]\nname = \"t.lan\"\ntype = \"TXT\"\nvalue = \"{}\"\n",
+            include_record("new.lan", "192.168.1.31"),
+            "x".repeat(txt_len)
+        )
+    };
+    let server: std::net::SocketAddr = ([127, 0, 0, 1], dns).into();
+    let mut proc = Proc::spawn(&dir, &cfg_path, Some(&notify_path));
+    assert_eq!(next_notify(&notify).await, "READY=1");
+    let t = Duration::from_secs(2);
+    let a = |name: &'static str| async move { first_a(&ask(server, name, t).await.unwrap()) };
+    assert_eq!(a("nas.lan.").await.as_deref(), Some("192.168.1.10"));
+
+    std::fs::write(conf_d.join("20-txt.toml"), drop_in(65_280)).unwrap();
+    hup(&proc, &notify).await;
+    assert!(proc.alive(), "process died on an oversized TXT value");
+    assert_eq!(a("nas.lan.").await.as_deref(), Some("192.168.1.10"));
+    assert_eq!(
+        a("new.lan.").await,
+        None,
+        "a record of the rejected drop-in was applied"
+    );
+    let log = proc.log();
+    assert!(log.contains("config reload failed"), "{log}");
+    assert!(
+        log.contains(
+            "20-txt.toml:8: local.records[2].value: TXT value is 65280 bytes; its record \
+             data would be 65536 bytes, over the 65535-byte limit for one record \
+             (at most 65279 bytes per value)"
+        ),
+        "{log}"
+    );
+
+    std::fs::write(conf_d.join("20-txt.toml"), drop_in(65_279)).unwrap();
+    hup(&proc, &notify).await;
+    assert_eq!(a("new.lan.").await.as_deref(), Some("192.168.1.31"));
+    assert_eq!(a("nas.lan.").await.as_deref(), Some("192.168.1.10"));
+
+    proc.signal("TERM");
+    assert_eq!(next_notify(&notify).await, "STOPPING=1");
+    let status = proc.wait_exit(Duration::from_secs(10)).await;
+    assert!(status.success(), "unclean exit: {status:?}\n{}", proc.log());
+}
+
 /// PRD § Configuration and Operation, Format: a glob that matches no files
 /// is logged at start and on every reload.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

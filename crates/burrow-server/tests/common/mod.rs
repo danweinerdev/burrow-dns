@@ -15,7 +15,7 @@ use burrow_server::hickory_proto::op::{Message, MessageType, OpCode, Query, Resp
 use burrow_server::hickory_proto::rr::rdata::A;
 use burrow_server::hickory_proto::rr::{Name, RData, Record, RecordType};
 use burrow_server::rustls::pki_types::{CertificateDer, ServerName};
-use burrow_server::rustls::{self, ClientConfig, RootCertStore};
+use burrow_server::rustls::{ClientConfig, RootCertStore};
 use burrow_server::{CertStore, QueryOutcome, Server, Snapshot, TcpListener, event_channel};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
@@ -188,7 +188,7 @@ pub fn client_config(roots: &[&TestCert], alpn: &[&[u8]]) -> Arc<ClientConfig> {
     for c in roots {
         store.add(c.der.clone()).unwrap();
     }
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(burrow_config::tls_provider());
     let mut config = ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .unwrap()

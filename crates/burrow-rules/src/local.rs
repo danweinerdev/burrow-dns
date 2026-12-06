@@ -7,7 +7,7 @@
 use std::collections::HashSet;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
-use burrow_config::{Local, RecordData};
+use burrow_config::{Local, RecordData, TXT_CHUNK};
 use hickory_proto::rr::rdata::{A, AAAA, CNAME, MX, PTR, SRV, TXT};
 use hickory_proto::rr::{Name, RData, Record, RecordType};
 
@@ -15,8 +15,6 @@ use crate::matcher::{NameMatcher, Pattern};
 
 /// Maximum number of local CNAME hops followed in one lookup.
 const MAX_CNAME_HOPS: usize = 8;
-/// Maximum length of one TXT character-string.
-const TXT_CHUNK: usize = 255;
 
 /// The result of a local lookup (see [`LocalRecords::lookup`]).
 #[derive(Debug, Clone, PartialEq)]
@@ -59,11 +57,14 @@ fn reverse_v6(ip: Ipv6Addr) -> String {
     s
 }
 
-fn txt_data(s: &str) -> TXT {
+/// `s` as TXT data, split into 255-byte character-strings. `None` when the
+/// whole value is too long for one record (over 65,535 bytes of RDATA), which
+/// validation rejects, so only a hand-built [`Local`] can hit it.
+fn txt_data(s: &str) -> Option<TXT> {
     if s.is_empty() {
-        return TXT::from_bytes(vec![b""]);
+        return TXT::try_new(std::iter::once(&b""[..])).ok();
     }
-    TXT::from_bytes(s.as_bytes().chunks(TXT_CHUNK).collect())
+    TXT::try_new(s.as_bytes().chunks(TXT_CHUNK)).ok()
 }
 
 /// Parses a config name as an absolute (fully-qualified) name.
@@ -80,7 +81,7 @@ fn to_rdata(data: &RecordData) -> Option<RData> {
         RecordData::Aaaa(ip) => RData::AAAA(AAAA::from(*ip)),
         RecordData::Cname(t) => RData::CNAME(CNAME(name(t)?)),
         RecordData::Ptr(t) => RData::PTR(PTR(name(t)?)),
-        RecordData::Txt(s) => RData::TXT(txt_data(s)),
+        RecordData::Txt(s) => RData::TXT(txt_data(s)?),
         RecordData::Mx {
             preference,
             exchange,
@@ -98,7 +99,8 @@ impl LocalRecords {
     /// Builds the record set from the validated config, including automatic
     /// PTRs. Validation stores every name and name-valued target in ASCII
     /// (IDNA) form, so conversion succeeds for a validated config; a
-    /// hand-built [`Local`] with an invalid name has that record skipped.
+    /// hand-built [`Local`] with an invalid name or a TXT value too long for
+    /// one record has that record skipped.
     pub fn from_config(local: &Local) -> LocalRecords {
         let mut matcher: NameMatcher<Vec<Entry>> = NameMatcher::new();
         let mut explicit_ptr: HashSet<String> = HashSet::new();
@@ -364,7 +366,10 @@ mod tests {
         let r = records(l.lookup(&n("5.0.0.10.in-addr.arpa."), RecordType::PTR));
         assert_eq!(r[0].data, RData::PTR(PTR(n("x.lan."))));
         let r = records(l.lookup(&n("t.lan."), RecordType::TXT));
-        assert_eq!(r[0].data, RData::TXT(TXT::new(vec!["hello".into()])));
+        assert_eq!(
+            r[0].data,
+            RData::TXT(TXT::try_from("hello".to_string()).unwrap())
+        );
     }
 
     #[test]
@@ -374,6 +379,26 @@ mod tests {
         let RData::TXT(t) = &r[0].data else { panic!() };
         let lens: Vec<usize> = t.txt_data.iter().map(|c| c.len()).collect();
         assert_eq!(lens, vec![255, 255, 90]);
+    }
+
+    #[test]
+    fn local_txt_of_the_longest_valid_value_is_served() {
+        // 65,279 bytes is the longest value validation accepts; it fills the
+        // record data exactly: 256 strings, each with its length byte.
+        let l = build(vec![rec("t.lan", RecordData::Txt("x".repeat(65_279)))]);
+        let r = records(l.lookup(&n("t.lan."), RecordType::TXT));
+        let RData::TXT(t) = &r[0].data else { panic!() };
+        let rdata: usize = t.txt_data.iter().map(|c| 1 + c.len()).sum();
+        assert_eq!((t.txt_data.len(), rdata), (256, 65_535));
+    }
+
+    #[test]
+    fn local_txt_empty_is_one_empty_string() {
+        let l = build(vec![rec("t.lan", RecordData::Txt(String::new()))]);
+        let r = records(l.lookup(&n("t.lan."), RecordType::TXT));
+        let RData::TXT(t) = &r[0].data else { panic!() };
+        let lens: Vec<usize> = t.txt_data.iter().map(|c| c.len()).collect();
+        assert_eq!(lens, vec![0]);
     }
 
     #[test]

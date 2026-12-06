@@ -1359,7 +1359,10 @@ mod tests {
         Some(Record::from_rdata(
             name.clone(),
             300,
-            RData::TXT(hickory_proto::rr::rdata::TXT::new(strings)),
+            RData::TXT(
+                hickory_proto::rr::rdata::TXT::try_new(strings.into_iter().map(String::into_bytes))
+                    .unwrap(),
+            ),
         ))
     }
 

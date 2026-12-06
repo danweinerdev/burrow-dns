@@ -1014,7 +1014,11 @@ mod tests {
                 strings.push("x".repeat(n));
                 left -= n;
             }
-            Record::from_rdata(name("a.example.com."), 300, RData::TXT(TXT::new(strings)))
+            Record::from_rdata(
+                name("a.example.com."),
+                300,
+                RData::TXT(TXT::try_new(strings.into_iter().map(String::into_bytes)).unwrap()),
+            )
         };
         let wire = |parts: &ResponseParts| {
             let mut m = Message::response(0, OpCode::Query);
