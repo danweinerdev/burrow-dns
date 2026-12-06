@@ -175,13 +175,12 @@ impl HttpClient {
                 return Err(HttpError::Config("CA bundle holds no certificates".into()));
             }
         }
-        let config = rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .map_err(|e| HttpError::Config(e.to_string()))?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+        let config =
+            rustls::ClientConfig::builder_with_provider(Arc::new(burrow_config::tls_provider()))
+                .with_safe_default_protocol_versions()
+                .map_err(|e| HttpError::Config(e.to_string()))?
+                .with_root_certificates(roots)
+                .with_no_client_auth();
         Ok(Self {
             resolver,
             tls: TlsConnector::from(Arc::new(config)),

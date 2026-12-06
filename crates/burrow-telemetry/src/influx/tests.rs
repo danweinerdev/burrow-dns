@@ -465,14 +465,12 @@ fn tls_material() -> (String, Arc<rustls::ServerConfig>) {
     let ck = rcgen::generate_simple_self_signed(vec!["influx.test".to_string()]).unwrap();
     let ca_pem = ck.cert.pem();
     let key = rustls::pki_types::PrivateKeyDer::try_from(ck.signing_key.serialize_der()).unwrap();
-    let cfg = rustls::ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .unwrap()
-    .with_no_client_auth()
-    .with_single_cert(vec![ck.cert.der().clone()], key)
-    .unwrap();
+    let cfg = rustls::ServerConfig::builder_with_provider(Arc::new(burrow_config::tls_provider()))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![ck.cert.der().clone()], key)
+        .unwrap();
     (ca_pem, Arc::new(cfg))
 }
 

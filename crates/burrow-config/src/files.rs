@@ -5,11 +5,10 @@ use std::path::Path;
 use std::sync::Arc;
 
 use rustls::ServerConfig;
-use rustls::crypto::ring::default_provider;
 use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer};
 
-use crate::{Config, ConfigError, ConfigErrors, EsAuth};
+use crate::{Config, ConfigError, ConfigErrors, EsAuth, tls_provider};
 
 struct Errs(Vec<ConfigError>);
 
@@ -98,7 +97,7 @@ impl Config {
                 }
             });
             if let (Some(chain), Some(key)) = (chain, key) {
-                let built = ServerConfig::builder_with_provider(Arc::new(default_provider()))
+                let built = ServerConfig::builder_with_provider(Arc::new(tls_provider()))
                     .with_safe_default_protocol_versions()
                     .map_err(|err| err.to_string())
                     .and_then(|b| {

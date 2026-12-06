@@ -15,6 +15,7 @@ mod files;
 mod path;
 mod raw;
 mod sources;
+mod tls_provider;
 mod validate;
 
 use std::collections::BTreeMap;
@@ -25,7 +26,9 @@ use std::time::Duration;
 
 pub use ipnet::IpNet;
 pub use sources::{Location, Sources};
+pub use tls_provider::tls_provider;
 pub use url::Url;
+pub use validate::TXT_CHUNK;
 
 /// A URL for a warning, log or error line, without its secrets:
 /// `scheme://host[:port]/path`, with any userinfo (user name, password) removed

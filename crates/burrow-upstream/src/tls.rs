@@ -109,7 +109,7 @@ pub fn default_client_config() -> Arc<ClientConfig> {
 
 /// A client configuration that trusts exactly `roots`.
 pub fn client_config_with_roots(roots: RootCertStore) -> Arc<ClientConfig> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(burrow_config::tls_provider());
     let config = ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .expect("ring supports the default protocol versions")
@@ -473,7 +473,7 @@ mod tests {
             .signed_by(&leaf_key, &issuer)
             .unwrap();
 
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(burrow_config::tls_provider());
         let server = ServerConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
             .unwrap()

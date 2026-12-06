@@ -43,7 +43,7 @@ async fn fake_upstream() -> SocketAddr {
                 r.add_queries(q.queries.iter().cloned());
                 if name.to_ascii().starts_with("big.") {
                     for i in 0..8 {
-                        let txt = TXT::new(vec![format!("{i:0>200}")]);
+                        let txt = TXT::try_from(format!("{i:0>200}")).unwrap();
                         r.add_answer(Record::from_rdata(name.clone(), 60, RData::TXT(txt)));
                     }
                 } else {

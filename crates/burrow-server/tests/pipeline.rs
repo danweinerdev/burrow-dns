@@ -67,11 +67,10 @@ impl Fake {
 fn big_txt(name: &Name, records: usize, strings: usize, len: usize) -> Vec<Record> {
     (0..records)
         .map(|i| {
-            let txt = TXT::new(
-                (0..strings)
-                    .map(|j| format!("{i:02}{j:02}{}", "x".repeat(len - 4)))
-                    .collect(),
-            );
+            let txt = TXT::try_new(
+                (0..strings).map(|j| format!("{i:02}{j:02}{}", "x".repeat(len - 4)).into_bytes()),
+            )
+            .unwrap();
             Record::from_rdata(name.clone(), 300, RData::TXT(txt))
         })
         .collect()

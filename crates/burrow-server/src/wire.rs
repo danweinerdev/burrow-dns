@@ -102,7 +102,7 @@ mod tests {
         let mut m = Message::response(77, OpCode::Query);
         m.add_query(Query::query(name.clone(), RecordType::TXT));
         for i in 0..records {
-            let txt = TXT::new(vec![format!("{i:0>200}")]);
+            let txt = TXT::try_from(format!("{i:0>200}")).unwrap();
             m.add_answer(Record::from_rdata(name.clone(), 60, RData::TXT(txt)));
         }
         if edns {

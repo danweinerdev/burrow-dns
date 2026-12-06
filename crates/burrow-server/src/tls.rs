@@ -341,7 +341,7 @@ fn build(cert_pem: &[u8], key_pem: &[u8]) -> Result<TlsConfigs, CertError> {
     }
     let key = PrivateKeyDer::from_pem_slice(key_pem)
         .map_err(|e| CertError(format!("private key: {e}")))?;
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(burrow_config::tls_provider());
     let signing = provider
         .key_provider
         .load_private_key(key)

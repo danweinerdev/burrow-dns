@@ -328,7 +328,7 @@ mod tests {
     }
 
     fn provider() -> Arc<rustls::crypto::CryptoProvider> {
-        Arc::new(rustls::crypto::ring::default_provider())
+        Arc::new(burrow_config::tls_provider())
     }
 
     fn header_str(h: &header::HeaderMap, name: header::HeaderName) -> Option<String> {

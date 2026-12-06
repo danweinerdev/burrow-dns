@@ -760,7 +760,7 @@ fn review_fix_location_is_printed_once() {
     assert_eq!(
         e,
         [
-            "conf.d/10.toml:3: invalid table header\nexpected `.`, `]` (column 7)",
+            "conf.d/10.toml:3: unclosed table, expected `]` (column 7)",
             "conf.d/20.toml:1: include: only the main file may `include`",
             "conf.d/30.toml:2: include: only the main file may `include`",
         ]
@@ -831,7 +831,7 @@ fn review_fix_dotted_host_name_hint() {
 fn review_fix_structural_error_falls_back_to_the_enclosing_table() {
     let text = "[a]\nx = 1\n[b.c]\ny = 2\n";
     let offset = text.find("[b.c]").unwrap();
-    let doc = toml_edit::ImDocument::parse(text).unwrap();
+    let doc = toml_edit::Document::parse(text).unwrap();
     let mut segs = Vec::new();
     crate::sources::path_at_for_test(&doc, offset, &mut segs);
     assert_eq!(tpath::fmt(&segs), "b.c");
@@ -999,4 +999,156 @@ fn review_fix_append_and_named_paths_exist_in_the_schema() {
         .map(|l| l.split(": ").nth(1).unwrap().to_owned())
         .collect();
     assert_eq!(paths, ["local.hosts.nas", "local.zone.\"lab.lan\""]);
+}
+
+// ---- TXT size (PRD § Local Records › TXT size) ----
+//
+// A TXT value is sent as 255-byte character-strings, each with a one-byte
+// length prefix, so a value of n > 0 UTF-8 bytes needs n + ⌈n/255⌉ bytes of
+// record data (an empty value needs 1). The record data limit is 65,535
+// bytes, so 65,279 bytes is the longest value.
+
+const TXT_LIMIT_ERROR: &str = "TXT value is 65280 bytes; its record data would be \
+                               65536 bytes, over the 65535-byte limit for one record \
+                               (at most 65279 bytes per value)";
+
+/// The TXT values of `name` after a successful load.
+fn txt_values(c: &Config, name: &str) -> Vec<String> {
+    c.local
+        .records
+        .iter()
+        .filter(|r| r.name == name)
+        .filter_map(|r| match &r.data {
+            RecordData::Txt(s) => Some(s.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn review_fix_txt_of_65279_bytes_is_kept() {
+    let d = Dir::new();
+    let max = "x".repeat(65_279);
+    d.write("main.toml", &main_with("[]", &record("t.lan", "TXT", &max)));
+    let (c, _) = d.load();
+    assert_eq!(txt_values(&c, "t.lan"), [max]);
+}
+
+#[test]
+fn review_fix_txt_of_65280_bytes_is_rejected_at_its_line() {
+    let d = Dir::new();
+    let over = "x".repeat(65_280);
+    d.write(
+        "main.toml",
+        &main_with("[]", &record("t.lan", "TXT", &over)),
+    );
+    let (e, _) = d.fail();
+    assert_eq!(
+        e,
+        [format!(
+            "main.toml:7: local.records[0].value: {TXT_LIMIT_ERROR}"
+        )]
+    );
+}
+
+#[test]
+fn review_fix_empty_txt_is_valid() {
+    let d = Dir::new();
+    d.write("main.toml", &main_with("[]", &record("t.lan", "TXT", "")));
+    let (c, _) = d.load();
+    assert_eq!(txt_values(&c, "t.lan"), [""]);
+}
+
+#[test]
+fn review_fix_txt_size_counts_utf8_bytes_not_characters() {
+    // `é` is two UTF-8 bytes.
+    let d = Dir::new();
+    let fits = "é".repeat(32_639); // 65,278 bytes
+    d.write(
+        "main.toml",
+        &main_with("[]", &record("t.lan", "TXT", &fits)),
+    );
+    let (c, _) = d.load();
+    assert_eq!(txt_values(&c, "t.lan"), [fits]);
+
+    let d = Dir::new();
+    let over = "é".repeat(32_640); // 32,640 characters, 65,280 bytes
+    d.write(
+        "main.toml",
+        &main_with("[]", &record("t.lan", "TXT", &over)),
+    );
+    let (e, _) = d.fail();
+    assert_eq!(
+        e,
+        [format!(
+            "main.toml:7: local.records[0].value: {TXT_LIMIT_ERROR}"
+        )]
+    );
+}
+
+#[test]
+fn review_fix_txt_size_applies_to_each_value_of_a_list() {
+    let d = Dir::new();
+    let max = "x".repeat(65_279);
+    let over = "x".repeat(65_280);
+    d.write(
+        "main.toml",
+        &main_with(
+            "[\"conf.d/*.toml\"]",
+            &format!(
+                "[[local.records]]\nname = \"t.lan\"\ntype = \"TXT\"\n\
+                 value = [\n  \"{max}\",\n  \"\",\n]\n"
+            ),
+        ),
+    )
+    .write(
+        "conf.d/10.toml",
+        &format!(
+            "[[local.records]]\nname = \"u.lan\"\ntype = \"TXT\"\n\
+             value = [\n  \"ok\",\n  \"{over}\",\n]\n"
+        ),
+    );
+    let (e, _) = d.fail();
+    assert_eq!(
+        e,
+        [format!(
+            "conf.d/10.toml:6: local.records[1].value[1]: {TXT_LIMIT_ERROR}"
+        )]
+    );
+}
+
+#[test]
+fn review_fix_txt_size_applies_to_zone_entries() {
+    let d = Dir::new();
+    let max = "x".repeat(65_279);
+    d.write(
+        "main.toml",
+        &main_with(
+            "[]",
+            &format!("[local.zone.\"lab.lan\"]\nok = {{ TXT = [\"{max}\", \"\"] }}\n"),
+        ),
+    );
+    let (c, _) = d.load();
+    assert_eq!(txt_values(&c, "ok.lab.lan"), [max, String::new()]);
+
+    let d = Dir::new();
+    let over = "x".repeat(65_280);
+    d.write(
+        "main.toml",
+        &main_with(
+            "[]",
+            &format!(
+                "[local.zone.\"lab.lan\"]\nbig = {{ TXT = \"{over}\" }}\n\
+                 list = {{ TXT = [\n  \"ok\",\n  \"{over}\",\n] }}\n"
+            ),
+        ),
+    );
+    let (e, _) = d.fail();
+    assert_eq!(
+        e,
+        [
+            format!("main.toml:5: local.zone.\"lab.lan\".big.TXT: {TXT_LIMIT_ERROR}"),
+            format!("main.toml:8: local.zone.\"lab.lan\".list.TXT[1]: {TXT_LIMIT_ERROR}"),
+        ]
+    );
 }

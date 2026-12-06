@@ -23,7 +23,7 @@ use std::net::IpAddr;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use toml_edit::{ImDocument, Item, Table, TableLike, Value};
+use toml_edit::{Document, Item, Table, TableLike, Value};
 
 use crate::path::{self, Seg};
 use crate::validate::{self, Origin};
@@ -378,7 +378,7 @@ fn path_at(e: Elem<'_>, offset: usize, out: &mut Vec<Seg>) {
 }
 
 #[cfg(test)]
-pub(crate) fn path_at_for_test(doc: &ImDocument<&str>, offset: usize, out: &mut Vec<Seg>) {
+pub(crate) fn path_at_for_test(doc: &Document<&str>, offset: usize, out: &mut Vec<Seg>) {
     path_at(Elem::Item(doc.as_item()), offset, out);
 }
 
@@ -471,7 +471,7 @@ pub(crate) fn toml_error(text: &str, e: &toml::de::Error) -> TomlError {
         let col = before.rsplit('\n').next().map_or(0, |l| l.chars().count()) + 1;
         (line, col)
     });
-    if let (Some(span), Ok(doc)) = (e.span(), ImDocument::parse(text)) {
+    if let (Some(span), Ok(doc)) = (e.span(), Document::parse(text)) {
         let root = Elem::Item(doc.as_item());
         path_at(root, span.start, &mut segs);
         if let Some(h) = hint(root, &segs) {
@@ -514,7 +514,7 @@ fn parse(text: String, file: usize) -> Result<Parsed, (ConfigError, Loc)> {
         )
     })?;
     let lines = Lines::new(&text);
-    let tree = match ImDocument::parse(text.as_str()) {
+    let tree = match Document::parse(text.as_str()) {
         Ok(doc) => file_tree(Elem::Item(doc.as_item()), None, file, &lines),
         // Unreachable in practice: `toml` parses with the same parser.
         Err(_) => Node {
