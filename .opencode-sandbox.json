@@ -3,26 +3,20 @@
   "image": "localhost/burrowdns-opencode:latest",
   "build": {
     "containerfile": "tools/opencode/Containerfile",
-    "context": ".",
-    "args": {
-      "BASE_IMAGE": "opencode2:latest"
-    }
+    "context": "."
   },
   "workspace": ".",
-  "containers": false,
+  "containers": "nested",
   "mounts": [
-    {
-      "source": ".cache/cargo",
-      "target": "/cache/cargo"
-    },
-    {
-      "source": ".cache/target",
-      "target": "/cache/target"
-    }
+    { "source": ".cache", "target": "/cache" }
   ],
   "env": {
     "pass": ["GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"],
     "set": { "TZ": "UTC" }
   },
+  "runtime_args": [
+    "--pids-limit=16384",
+    "--ulimit=nofile=65536:65536"
+  ],
   "command": ["opencode2", "--standalone", "--auto"]
 }
