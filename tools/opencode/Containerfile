@@ -4,11 +4,13 @@
 # by `opencode-container` from .opencode-sandbox.json and is never shipped.
 # (tools/claude/Containerfile is the other development image.)
 #
-# Layered onto the local OpenCode2 base image; .opencode-sandbox.json points
-# the launcher at tools/opencode/Containerfile, with the repository root as
-# the build context (so the root .containerignore applies), and
-# `opencode-container` builds it on first use (the base image must already
-# exist locally).
+# The base (localhost/opencode2:latest) IS the sandbox runtime: OpenCode2,
+# Node, Python 3, git, gdb/strace, the code-graph/debug/search MCP servers,
+# ai-devtools and `aid`, and a real rootless Podman engine (with the
+# entrypoint that prepares it). .opencode-sandbox.json points the launcher at
+# this file with the repository root as the build context (so the root
+# .containerignore applies), and `opencode-container` builds it on first use
+# (the base image must already exist locally).
 #
 # Adds what the repository's CI (.github/workflows/ci.yml) runs:
 #   - Rust, at the channel pinned in rust-toolchain.toml (read from that file
@@ -23,15 +25,19 @@
 #     jq (JSON lint) and git already come with the base.
 #
 # No project source is copied in: the workspace is bind-mounted at runtime.
-# CARGO_HOME and CARGO_TARGET_DIR live under /cache, which
-# .opencode-sandbox.json bind-mounts from .cache/cargo and .cache/target in
-# the workspace (the same layout claude-container.sh uses), so registry,
-# git and build caches survive across runs and are shared between the two.
+# CARGO_HOME and CARGO_TARGET_DIR are /cache/cargo and /cache/target, and
+# .opencode-sandbox.json bind-mounts the workspace's .cache at /cache (the
+# same cargo/target layout claude-container.sh uses), so registry, git and
+# build caches survive across runs and are shared between the two.
+#
+# It bakes no CONTAINER_HOST/DOCKER_HOST: the launcher sets both in host
+# mode, and a baked value would point the nested engine at a socket that is
+# not there.
 #
 # Rebuild the image after rust-toolchain.toml changes; until then rustup in
 # the container downloads the new channel on first use.
 
-ARG BASE_IMAGE=opencode2:latest
+ARG BASE_IMAGE=localhost/opencode2:latest
 
 # ---------------------------------------------------------------------------
 # Stage 1: builder — cargo tools only.
@@ -75,9 +81,6 @@ RUN set -eux; \
     dnf clean all; \
     rm -rf /var/cache/dnf
 
-# Packages installed here must not widen the base's setuid policy.
-RUN /usr/local/libexec/opencode-setuid-policy "$(cat /etc/opencode-nested-podman)"
-
 # Toolchain under /opt/rust, at the channel rust-toolchain.toml pins.
 # RUSTUP_HOME is handed to the dev user so rustup can install a newer channel
 # on demand if rust-toolchain.toml moves before the image is rebuilt.
@@ -110,10 +113,28 @@ ENV CARGO_HOME=/cache/cargo \
     CARGO_TERM_COLOR=always \
     PATH=/cache/cargo/bin:/opt/rust/cargo/bin:/opt/mcp/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
+# Packages installed here must not widen the base image's setuid policy: the
+# sandbox's entrypoint refuses to start an image whose only setuid files are
+# not the nested engine's newuidmap/newgidmap.
+RUN /usr/local/libexec/opencode-setuid-policy "$(cat /etc/opencode-nested-podman)"
+
+# Preserve the launcher's catalog digest as image metadata so a forced
+# rebuild gets a distinct cache key without the catalog entering the image.
 LABEL io.opencode.local-providers-sha256="${LOCAL_PROVIDERS_SHA256}"
 
-# Smoke check: the pinned toolchain and the CI tools.
+# Run the build smoke check as the session user, not root. The launcher
+# overrides USER for the nested-engine prelude; keep the base's ENTRYPOINT
+# and CMD.
+USER ${USER_UID}:${USER_GID}
 RUN set -eux; \
+    test "$(id -u)" -ne 0; \
+    for tool in opencode2 aid code-graph-mcp search-mcp debug-mcp \
+        git gcc make jq podman; do \
+        command -v "$tool" >/dev/null; \
+    done; \
+    for dir in /cache/cargo /cache/target; do \
+        test -w "$dir"; \
+    done; \
     rustc --version | grep -Eq "^rustc $(sed 's/\./\\./g' /opt/rust/channel)[. ]"; \
     cargo fmt --version >/dev/null; \
     cargo clippy --version >/dev/null; \
@@ -123,4 +144,9 @@ RUN set -eux; \
     systemd-analyze --version >/dev/null; \
     jq --version >/dev/null
 
-USER ${USER_UID}:${USER_GID}
+# The inherited CMD and ENTRYPOINT stay: the launcher passes its own command,
+# and the entrypoint is the nested engine's prelude.
+#
+# Keep the sandbox off `network: "host"`: in a rootless container that also
+# makes /sys/fs/cgroup the host's, so the entrypoint's pre-drop cgroup
+# delegation has nothing writable to hand over and refuses the start.
